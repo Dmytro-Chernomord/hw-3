@@ -6,6 +6,7 @@ import { employees, movements, products } from "../db/schema.ts";
 import { ApiError } from "../errors.ts";
 import {
   checkField,
+  hasField,
   jsonBody,
   nullableNumberField,
   nullableStringField,
@@ -27,9 +28,12 @@ import {
   skuProblem,
   toProductResponse,
   toThousandths,
+  type Unit,
 } from "./product.ts";
 
 const units = products.unit.enumValues;
+
+const changeableFields = ["sku", "name", "unit", "minimumStock"];
 
 /** How many movements one response has by default and at most. */
 const defaultPageSize = 50;
@@ -52,40 +56,69 @@ export function productRoutes(db: Database, now: () => Date): Router {
   });
 
   router.post("/products", requireAdmin, jsonBody, (req, res) => {
-    const sku = stringField(req.body, "sku");
-    const name = stringField(req.body, "name").trim();
-    const unitName = stringField(req.body, "unit");
-    const unit = units.find((unit) => unit === unitName);
-    const minimumStock = nullableNumberField(req.body, "minimumStock");
-    checkField("sku", skuProblem(sku));
-    checkField("name", nameProblem(name));
-    if (!unit) {
-      throw validationError(`unit must be one of: ${units.join(", ")}`);
-    }
-    if (minimumStock !== null) {
-      checkField("minimumStock", quantityProblem(minimumStock, unit));
-    }
+    const sku = skuField(req.body);
+    const name = nameField(req.body);
+    const unit = unitField(req.body);
+    const minimumStock = minimumStockField(req.body, unit);
 
     const [product] = db
       .insert(products)
-      .values({
-        sku: normalizeSku(sku),
-        name,
-        unit,
-        minimumStock:
-          minimumStock === null ? null : toThousandths(minimumStock),
-        createdAt: now(),
-      })
+      .values({ sku, name, unit, minimumStock, createdAt: now() })
       .onConflictDoNothing({ target: products.sku })
       .returning()
       .all();
-    if (!product) {
-      throw new ApiError(409, "SKU_TAKEN", "SKU is already taken");
-    }
+    if (!product) throw skuTaken();
     // A new product has no movements.
     res
       .status(201)
       .json({ product: toProductResponse({ ...product, stock: 0 }) });
+  });
+
+  router.patch<Params>("/products/:id", requireAdmin, jsonBody, (req, res) => {
+    const id = productId(req.params.id);
+
+    const product = db.transaction((tx) => {
+      const current = findProduct(tx, id);
+      if (!changeableFields.some((name) => hasField(req.body, name))) {
+        throw validationError(
+          `at least one field is required: ${changeableFields.join(", ")}`,
+        );
+      }
+      const unit = hasField(req.body, "unit")
+        ? unitField(req.body)
+        : current.unit;
+      if (unit !== current.unit && hasMovements(tx, id)) {
+        throw new ApiError(
+          409,
+          "UNIT_LOCKED",
+          "The unit of a product with movements cannot change",
+        );
+      }
+      const changes = {
+        sku: hasField(req.body, "sku") ? skuField(req.body) : current.sku,
+        name: hasField(req.body, "name") ? nameField(req.body) : current.name,
+        unit,
+        minimumStock: hasField(req.body, "minimumStock")
+          ? minimumStockField(req.body, unit)
+          : current.minimumStock,
+      };
+      // The current minimum stock may not fit a new unit.
+      if (changes.minimumStock !== null) {
+        checkField(
+          "minimumStock",
+          quantityProblem(fromThousandths(changes.minimumStock), unit),
+        );
+      }
+      const skuOwner = tx
+        .select({ id: products.id })
+        .from(products)
+        .where(eq(products.sku, changes.sku))
+        .get();
+      if (skuOwner && skuOwner.id !== id) throw skuTaken();
+      tx.update(products).set(changes).where(eq(products.id, id)).run();
+      return { ...current, ...changes };
+    });
+    res.json({ product: toProductResponse(product) });
   });
 
   router.post("/products/:id/receipts", jsonBody, recordMovement("receipt"));
@@ -205,6 +238,47 @@ function findProduct(db: Pick<Database, "select">, id: number) {
   return product;
 }
 
+function hasMovements(db: Pick<Database, "select">, id: number): boolean {
+  const movement = db
+    .select({ id: movements.id })
+    .from(movements)
+    .where(eq(movements.productId, id))
+    .limit(1)
+    .get();
+  return movement !== undefined;
+}
+
+/** Reads the SKU from the body, in the form in which it is stored. */
+function skuField(body: unknown): string {
+  const sku = stringField(body, "sku");
+  checkField("sku", skuProblem(sku));
+  return normalizeSku(sku);
+}
+
+/** Reads the name from the body, trimmed. */
+function nameField(body: unknown): string {
+  const name = stringField(body, "name").trim();
+  checkField("name", nameProblem(name));
+  return name;
+}
+
+function unitField(body: unknown): Unit {
+  const name = stringField(body, "unit");
+  const unit = units.find((unit) => unit === name);
+  if (!unit) {
+    throw validationError(`unit must be one of: ${units.join(", ")}`);
+  }
+  return unit;
+}
+
+/** Reads the minimum stock from the body, in thousandths of the unit. */
+function minimumStockField(body: unknown, unit: Unit): number | null {
+  const minimumStock = nullableNumberField(body, "minimumStock");
+  if (minimumStock === null) return null;
+  checkField("minimumStock", quantityProblem(minimumStock, unit));
+  return toThousandths(minimumStock);
+}
+
 /** Reads an optional whole number above 0 from the query string. */
 function positiveIntegerQuery(
   query: Request["query"],
@@ -222,6 +296,10 @@ function positiveIntegerQuery(
 function productId(param: string): number {
   if (!/^[1-9][0-9]*$/.test(param)) throw productNotFound();
   return Number(param);
+}
+
+function skuTaken(): ApiError {
+  return new ApiError(409, "SKU_TAKEN", "SKU is already taken");
 }
 
 function productNotFound(): ApiError {

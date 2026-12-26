@@ -46,6 +46,35 @@ function getProduct(id: number | string, cookie = adminCookie) {
   return request(app).get(`/products/${id}`).set("Cookie", cookie);
 }
 
+function changeProduct(
+  id: number | string,
+  body: string | object,
+  cookie = adminCookie,
+) {
+  return request(app)
+    .patch(`/products/${id}`)
+    .set("Cookie", cookie)
+    .type("json")
+    .send(body);
+}
+
+function recordMovement(
+  id: number,
+  kind: "receipts" | "issues",
+  body: { quantity: number },
+) {
+  return request(app)
+    .post(`/products/${id}/${kind}`)
+    .set("Cookie", adminCookie)
+    .send(body);
+}
+
+function getHistory(id: number) {
+  return request(app)
+    .get(`/products/${id}/movements`)
+    .set("Cookie", adminCookie);
+}
+
 /** Adds a storekeeper and returns their session cookie. */
 async function logInStorekeeper() {
   const taras = { username: "taras", password: "another long password" };
@@ -255,4 +284,240 @@ it("adds a product with a stock of 0", async () => {
       needsReorder: true,
     },
   });
+});
+
+it("changes only the name if only the name is sent", async () => {
+  const { product } = (await addProduct(flour)).body;
+  const other = (await addProduct({ ...flour, sku: "ab-2" })).body.product;
+
+  const response = await changeProduct(product.id, { name: " Rye flour " });
+
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ product: { ...product, name: "Rye flour" } });
+  expect((await listProducts()).body.products).toEqual([
+    { ...product, name: "Rye flour" },
+    other,
+  ]);
+});
+
+it("changes the SKU and returns it in uppercase", async () => {
+  const { product } = (await addProduct(flour)).body;
+
+  const response = await changeProduct(product.id, { sku: "rye-1" });
+
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ product: { ...product, sku: "RYE-1" } });
+  expect((await getProduct(product.id)).body).toEqual(response.body);
+});
+
+it.each(["ab-1", "AB-1", "Ab-1"])(
+  "accepts the product's own SKU as %s",
+  async (sku) => {
+    const { product } = (await addProduct(flour)).body;
+
+    const response = await changeProduct(product.id, { sku });
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ product });
+  },
+);
+
+it.each(["ab-1", "AB-1", "Ab-1"])(
+  "returns 409 for a change to the SKU %s if another product has ab-1",
+  async (sku) => {
+    await addProduct(flour);
+    const { id } = (await addProduct({ ...flour, sku: "ab-2" })).body.product;
+    const before = (await listProducts()).body;
+
+    const response = await changeProduct(id, { sku, name: "Sugar" });
+
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({
+      error: { code: "SKU_TAKEN", message: expect.any(String) },
+    });
+    expect((await listProducts()).body).toEqual(before);
+  },
+);
+
+it("changes the unit of a product without movements", async () => {
+  const { product } = (await addProduct(flour)).body;
+
+  const response = await changeProduct(product.id, { unit: "l" });
+
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ product: { ...product, unit: "l" } });
+  expect((await getProduct(product.id)).body).toEqual(response.body);
+});
+
+it("rejects a new unit that the minimum stock does not fit", async () => {
+  const { product } = (await addProduct(flour)).body;
+
+  const response = await changeProduct(product.id, { unit: "pcs" });
+
+  expect(response.status).toBe(400);
+  expect(response.body.error.code).toBe("VALIDATION_ERROR");
+  expect((await getProduct(product.id)).body).toEqual({ product });
+});
+
+it.each([3, null])(
+  "changes the unit together with the minimum stock %j",
+  async (minimumStock) => {
+    const { product } = (await addProduct(flour)).body;
+
+    const response = await changeProduct(product.id, {
+      unit: "pcs",
+      minimumStock,
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.body.product).toMatchObject({ unit: "pcs", minimumStock });
+    expect((await getProduct(product.id)).body).toEqual(response.body);
+  },
+);
+
+it("locks the unit of a product with movements", async () => {
+  const { id } = (await addProduct(flour)).body.product;
+  // The movements add up to 0, but the history still needs the unit.
+  for (const kind of ["receipts", "issues"] as const) {
+    expect((await recordMovement(id, kind, { quantity: 2 })).status).toBe(201);
+  }
+  const before = (await getProduct(id)).body;
+  expect(before.product.stock).toBe(0);
+
+  for (const body of [
+    { unit: "l" },
+    // The minimum stock does not fit the unit either.
+    { unit: "pcs" },
+    { unit: "pcs", minimumStock: 3, name: "Sugar", sku: "new" },
+  ]) {
+    const response = await changeProduct(id, body);
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({
+      error: { code: "UNIT_LOCKED", message: expect.any(String) },
+    });
+    expect((await getProduct(id)).body).toEqual(before);
+  }
+});
+
+it("changes the other fields of a product with movements", async () => {
+  const { product } = (await addProduct(flour)).body;
+  expect(
+    (await recordMovement(product.id, "receipts", { quantity: 2 })).status,
+  ).toBe(201);
+  const history = (await getHistory(product.id)).body;
+  expect(history.movements).toHaveLength(1);
+  const changes = { sku: "RYE-1", name: "Rye flour", minimumStock: 1.5 };
+
+  // The current unit is not a change.
+  const response = await changeProduct(product.id, { ...changes, unit: "kg" });
+
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({
+    product: { ...product, ...changes, stock: 2, needsReorder: false },
+  });
+  expect((await getProduct(product.id)).body).toEqual(response.body);
+  expect((await getHistory(product.id)).body).toEqual(history);
+});
+
+// The other fields in these requests are valid, but must not change either.
+it.each([
+  ["a SKU that is not a string", { name: "Sugar", sku: 1 }],
+  ["null as the SKU", { name: "Sugar", sku: null }],
+  ["an empty SKU", { name: "Sugar", sku: "" }],
+  ["a long SKU", { name: "Sugar", sku: "a".repeat(65) }],
+  ["a space in the SKU", { name: "Sugar", sku: "ab 1" }],
+  ["a name that is not a string", { sku: "new", name: 1 }],
+  ["null as the name", { sku: "new", name: null }],
+  ["a blank name", { sku: "new", name: "  " }],
+  ["a long name", { sku: "new", name: "a".repeat(201) }],
+  ["null as the unit", { name: "Sugar", unit: null }],
+  ["an unknown unit", { name: "Sugar", unit: "g" }],
+  ["a unit in another letter case", { name: "Sugar", unit: "KG" }],
+  ["a minimum stock in a string", { name: "Sugar", minimumStock: "2.5" }],
+  ["a minimum stock of 0", { name: "Sugar", minimumStock: 0 }],
+  ["a negative minimum stock", { name: "Sugar", minimumStock: -1 }],
+  ["a large minimum stock", { name: "Sugar", minimumStock: 1_000_000.001 }],
+  ["an infinite minimum stock", '{"name":"Sugar","minimumStock":1e999}'],
+  ["a minimum that is too precise", { name: "Sugar", minimumStock: 1.0005 }],
+  [
+    "a fractional minimum for the new unit",
+    { name: "Sugar", unit: "pcs", minimumStock: 1.5 },
+  ],
+  ["no fields", {}],
+  ["only fields that cannot be changed", { id: 7, stock: 5 }],
+  ["malformed JSON", '{"name":'],
+  ["null as the body", "null"],
+  ["an array as the body", "[]"],
+  ["no body", ""],
+])("returns 400 for changing a product with %s", async (_case, body) => {
+  const { product } = (await addProduct(flour)).body;
+
+  const response = await changeProduct(product.id, body);
+
+  expect(response.status).toBe(400);
+  expect(response.body).toEqual({
+    error: { code: "VALIDATION_ERROR", message: expect.any(String) },
+  });
+  expect((await getProduct(product.id)).body).toEqual({ product });
+});
+
+it("forbids a storekeeper to change a product", async () => {
+  const { product } = (await addProduct(flour)).body;
+  const cookie = await logInStorekeeper();
+
+  for (const response of [
+    await changeProduct(product.id, { name: "Sugar" }, cookie),
+    // The role is checked before the body and the id.
+    await changeProduct(product.id, '{"name":', cookie),
+    await changeProduct(999999, { name: "Sugar" }, cookie),
+  ]) {
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe("FORBIDDEN");
+  }
+  expect((await getProduct(product.id)).body).toEqual({ product });
+});
+
+it("requires a session to change a product", async () => {
+  const { product } = (await addProduct(flour)).body;
+
+  const response = await changeProduct(product.id, { name: "Sugar" }, "");
+
+  expect(response.status).toBe(401);
+  expect(response.body.error.code).toBe("UNAUTHENTICATED");
+  expect((await getProduct(product.id)).body).toEqual({ product });
+});
+
+it.each(["999999", "abc", "1.0", "-1", "%zz"])(
+  "returns 404 for changing a product with the id %j",
+  async (id) => {
+    const { product } = (await addProduct(flour)).body;
+    expect(product.id).toBe(1);
+
+    const response = await changeProduct(id, { name: "Sugar" });
+
+    expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe("NOT_FOUND");
+    expect((await getProduct(product.id)).body).toEqual({ product });
+  },
+);
+
+it("marks a product for reordering by its new minimum stock", async () => {
+  const { product } = (await addProduct({ ...flour, minimumStock: null })).body;
+  expect(
+    (await recordMovement(product.id, "receipts", { quantity: 2 })).status,
+  ).toBe(201);
+
+  for (const [minimumStock, needsReorder] of [
+    [2.001, true],
+    [2, false],
+    [3, true],
+    [null, false],
+  ]) {
+    const response = await changeProduct(product.id, { minimumStock });
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      product: { ...product, stock: 2, minimumStock, needsReorder },
+    });
+    expect((await getProduct(product.id)).body).toEqual(response.body);
+  }
 });

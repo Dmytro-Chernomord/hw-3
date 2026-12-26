@@ -14,6 +14,11 @@ export function validationError(message: string): ApiError {
   return new ApiError(400, "VALIDATION_ERROR", message);
 }
 
+/** Whether the body has the field. A field that is null counts as present. */
+export function hasField(body: unknown, name: string): boolean {
+  return field(body, name) !== undefined;
+}
+
 /** Reads a string field from a parsed body, which can be any JSON or undefined. */
 export function stringField(body: unknown, name: string): string {
   const value = field(body, name);
