@@ -4,6 +4,8 @@
 
 Issues and specs live as local markdown files under `.scratch/<feature-slug>/`. See `docs/agents/issue-tracker.md`.
 
+Do not read the specs and tickets of completed features in `.scratch/` unless the user explicitly asks for it. A feature is completed when all its tickets have `Status: done`; the status in `spec.md` does not count. Check this without opening the files: `grep -r '^Status:' .scratch/*/issues/`.
+
 ### Triage labels
 
 The five default triage roles, each label equal to its role name. See `docs/agents/triage-labels.md`.
