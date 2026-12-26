@@ -1,6 +1,6 @@
 # 02: Record receipts and view history
 
-Status: ready-for-agent
+Status: done
 
 **Blocked by:** 01 (Add and view products)
 
