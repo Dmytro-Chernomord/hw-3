@@ -23,6 +23,26 @@ export function stringField(body: unknown, name: string): string {
   return value;
 }
 
+/** Reads a string field that can be null. A missing field counts as null. */
+export function nullableStringField(
+  body: unknown,
+  name: string,
+): string | null {
+  const value = field(body, name) ?? null;
+  if (value !== null && typeof value !== "string") {
+    throw validationError(`${name} must be a string or null`);
+  }
+  return value;
+}
+
+export function numberField(body: unknown, name: string): number {
+  const value = field(body, name);
+  if (typeof value !== "number") {
+    throw validationError(`${name} must be a number`);
+  }
+  return value;
+}
+
 /** Reads a number field that can be null. A missing field counts as null. */
 export function nullableNumberField(
   body: unknown,

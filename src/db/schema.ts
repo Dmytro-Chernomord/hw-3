@@ -1,5 +1,11 @@
 import { sql } from "drizzle-orm";
-import { check, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import {
+  check,
+  index,
+  integer,
+  sqliteTable,
+  text,
+} from "drizzle-orm/sqlite-core";
 
 // After a change, run `npm run db:generate`.
 
@@ -43,5 +49,34 @@ export const products = sqliteTable(
   },
   (table) => [
     check("products_unit", sql`${table.unit} IN ('pcs', 'kg', 'l', 'm')`),
+  ],
+);
+
+/** Rows are never updated or deleted. A product's stock is their sum. */
+export const movements = sqliteTable(
+  "movements",
+  {
+    id: integer().primaryKey({ autoIncrement: true }),
+    productId: integer("product_id")
+      .notNull()
+      .references(() => products.id),
+    type: text({ enum: ["receipt", "issue", "correction"] }).notNull(),
+    /**
+     * The change in stock, in thousandths of the unit. Negative if the movement
+     * takes goods out of the stock.
+     */
+    quantity: integer().notNull(),
+    note: text(),
+    recordedById: integer("recorded_by_id")
+      .notNull()
+      .references(() => employees.id),
+    recordedAt: integer("recorded_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [
+    index("movements_product_id").on(table.productId),
+    check(
+      "movements_type",
+      sql`${table.type} IN ('receipt', 'issue', 'correction')`,
+    ),
   ],
 );

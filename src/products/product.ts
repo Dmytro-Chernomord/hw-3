@@ -49,15 +49,13 @@ export function toThousandths(quantity: number): number {
   return Math.round(quantity * 1000);
 }
 
-function fromThousandths(thousandths: number): number {
+export function fromThousandths(thousandths: number): number {
   return thousandths / 1000;
 }
 
 /** The product as the API shows it. */
-export function toProductResponse(product: Product) {
-  // There are no movements yet, so every stock is 0.
-  const stock = 0;
-  const { id, sku, name, unit, minimumStock } = product;
+export function toProductResponse(product: Product & { stock: number }) {
+  const { id, sku, name, unit, stock, minimumStock } = product;
   return {
     id,
     sku,

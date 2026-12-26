@@ -1,17 +1,21 @@
-import { eq } from "drizzle-orm";
-import { Router } from "express";
+import { and, desc, eq, getTableColumns, lt, type SQL, sql } from "drizzle-orm";
+import { type Request, Router } from "express";
 import { requireAdmin } from "../auth/require-admin.ts";
 import type { Database } from "../db/database.ts";
-import { products } from "../db/schema.ts";
+import { employees, movements, products } from "../db/schema.ts";
 import { ApiError } from "../errors.ts";
 import {
   checkField,
   jsonBody,
   nullableNumberField,
+  nullableStringField,
+  numberField,
   stringField,
   validationError,
 } from "../request-body.ts";
+import { noteProblem, toMovementResponse } from "./movement.ts";
 import {
+  fromThousandths,
   nameProblem,
   normalizeSku,
   quantityProblem,
@@ -22,18 +26,23 @@ import {
 
 const units = products.unit.enumValues;
 
+/** How many movements one response has by default and at most. */
+const defaultPageSize = 50;
+const maxPageSize = 200;
+
+/** Express does not infer the path parameters when `jsonBody` is in between. */
+type Params = { id: string };
+
 export function productRoutes(db: Database, now: () => Date): Router {
   const router = Router();
 
   router.get("/products", (_req, res) => {
-    const all = db.select().from(products).orderBy(products.id).all();
+    const all = selectProducts(db).all();
     res.json({ products: all.map(toProductResponse) });
   });
 
   router.get("/products/:id", (req, res) => {
-    const id = productId(req.params.id);
-    const product = db.select().from(products).where(eq(products.id, id)).get();
-    if (!product) throw productNotFound();
+    const product = findProduct(db, productId(req.params.id));
     res.json({ product: toProductResponse(product) });
   });
 
@@ -68,10 +77,110 @@ export function productRoutes(db: Database, now: () => Date): Router {
     if (!product) {
       throw new ApiError(409, "SKU_TAKEN", "SKU is already taken");
     }
-    res.status(201).json({ product: toProductResponse(product) });
+    // A new product has no movements.
+    res
+      .status(201)
+      .json({ product: toProductResponse({ ...product, stock: 0 }) });
+  });
+
+  router.post<Params>("/products/:id/receipts", jsonBody, (req, res) => {
+    const id = productId(req.params.id);
+    const { employee } = res.locals;
+
+    const result = db.transaction((tx) => {
+      const product = findProduct(tx, id);
+      const quantity = numberField(req.body, "quantity");
+      const note = nullableStringField(req.body, "note")?.trim() || null;
+      checkField("quantity", quantityProblem(quantity, product.unit));
+      if (note !== null) checkField("note", noteProblem(note));
+
+      const change = toThousandths(quantity);
+      const movement = tx
+        .insert(movements)
+        .values({
+          productId: id,
+          type: "receipt",
+          quantity: change,
+          note,
+          recordedById: employee.id,
+          recordedAt: now(),
+        })
+        .returning()
+        .get();
+      return { movement, stock: product.stock + change };
+    });
+    res.status(201).json({
+      movement: toMovementResponse(result.movement, employee),
+      stock: fromThousandths(result.stock),
+    });
+  });
+
+  router.get("/products/:id/movements", (req, res) => {
+    const { id } = findProduct(db, productId(req.params.id));
+    const limit = positiveIntegerQuery(req.query, "limit") ?? defaultPageSize;
+    const before = positiveIntegerQuery(req.query, "before");
+    if (limit > maxPageSize) {
+      throw validationError(`limit must be at most ${maxPageSize}`);
+    }
+
+    // One more than the page needs, to know whether another page follows.
+    const rows = db
+      .select({ movement: movements, recordedBy: employees })
+      .from(movements)
+      .innerJoin(employees, eq(movements.recordedById, employees.id))
+      .where(
+        and(
+          eq(movements.productId, id),
+          before === undefined ? undefined : lt(movements.id, before),
+        ),
+      )
+      .orderBy(desc(movements.id))
+      .limit(limit + 1)
+      .all();
+    const page = rows.slice(0, limit);
+    res.json({
+      movements: page.map(({ movement, recordedBy }) =>
+        toMovementResponse(movement, recordedBy),
+      ),
+      nextBefore:
+        rows.length > limit ? (page.at(-1)?.movement.id ?? null) : null,
+    });
   });
 
   return router;
+}
+
+/** Selects products together with their stock, in thousandths of the unit. */
+function selectProducts(db: Pick<Database, "select">, filter?: SQL) {
+  return db
+    .select({
+      ...getTableColumns(products),
+      stock: sql<number>`coalesce(sum(${movements.quantity}), 0)`,
+    })
+    .from(products)
+    .leftJoin(movements, eq(movements.productId, products.id))
+    .where(filter)
+    .groupBy(products.id)
+    .orderBy(products.id);
+}
+
+function findProduct(db: Pick<Database, "select">, id: number) {
+  const product = selectProducts(db, eq(products.id, id)).get();
+  if (!product) throw productNotFound();
+  return product;
+}
+
+/** Reads an optional whole number above 0 from the query string. */
+function positiveIntegerQuery(
+  query: Request["query"],
+  name: string,
+): number | undefined {
+  const value = query[name];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !/^[1-9][0-9]*$/.test(value)) {
+    throw validationError(`${name} must be a whole number greater than 0`);
+  }
+  return Number(value);
 }
 
 /** Reads an id from the path. No product can have an id in another form. */
