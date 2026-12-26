@@ -1,6 +1,6 @@
 # 01: Log in as the first admin
 
-Status: ready-for-agent
+Status: done
 Blocked by: None (can start immediately)
 Spec: `../spec.md`
 
