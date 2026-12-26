@@ -1,6 +1,6 @@
 # 04: Change own password
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01 (Log in as the first admin)
 Spec: `../spec.md`
 
