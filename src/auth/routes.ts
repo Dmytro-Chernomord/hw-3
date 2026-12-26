@@ -8,14 +8,14 @@ import {
   usernameProblem,
 } from "../employees/employee.ts";
 import { ApiError } from "../errors.ts";
-import { jsonBody, stringField } from "../request-body.ts";
-import { verifyPassword } from "./password.ts";
+import { jsonBody, stringField, validationError } from "../request-body.ts";
+import { hashPassword, passwordProblem, verifyPassword } from "./password.ts";
 import {
   clearSessionCookie,
   readSessionToken,
   setSessionCookie,
 } from "./session-cookie.ts";
-import { createSession, deleteSession } from "./sessions.ts";
+import { createSession, deleteSession, replacePassword } from "./sessions.ts";
 
 type LoginOptions = { now: () => Date; secureCookie: boolean };
 
@@ -72,6 +72,31 @@ export function authRoutes(
 
   router.get("/auth/me", (_req, res) => {
     res.json({ employee: toEmployeeResponse(res.locals.employee) });
+  });
+
+  router.put("/auth/password", jsonBody, async (req, res) => {
+    const currentPassword = stringField(req.body, "currentPassword");
+    const newPassword = stringField(req.body, "newPassword");
+    const problem = passwordProblem(newPassword);
+    if (problem) throw validationError(`newPassword ${problem}`);
+
+    const { employee, sessionToken } = res.locals;
+    const changed =
+      (await verifyPassword(currentPassword, employee.passwordHash)) &&
+      replacePassword(
+        db,
+        employee,
+        await hashPassword(newPassword),
+        sessionToken,
+      );
+    if (!changed) {
+      throw new ApiError(
+        400,
+        "INVALID_CURRENT_PASSWORD",
+        "Current password is wrong",
+      );
+    }
+    res.status(204).end();
   });
 
   return router;

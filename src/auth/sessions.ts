@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, eq, gt, lte } from "drizzle-orm";
+import { and, eq, gt, isNull, lte, ne } from "drizzle-orm";
 import type { Database } from "../db/database.ts";
 import { employees, sessions } from "../db/schema.ts";
 import type { Employee } from "../employees/employee.ts";
@@ -74,6 +74,43 @@ export function deleteSession(
   db.delete(sessions)
     .where(eq(sessions.tokenHash, hashToken(token)))
     .run();
+}
+
+/**
+ * Saves a new password hash and deletes all sessions of the employee except the
+ * one of `keptToken`. Changes nothing and returns false if the employee was
+ * deactivated or got another password after `verified` was read.
+ */
+export function replacePassword(
+  db: Database,
+  verified: Employee,
+  passwordHash: string,
+  keptToken: string,
+): boolean {
+  return db.transaction((tx) => {
+    const { changes } = tx
+      .update(employees)
+      .set({ passwordHash })
+      .where(
+        and(
+          eq(employees.id, verified.id),
+          isNull(employees.deactivatedAt),
+          eq(employees.passwordHash, verified.passwordHash),
+        ),
+      )
+      .run();
+    if (changes === 0) return false;
+
+    tx.delete(sessions)
+      .where(
+        and(
+          eq(sessions.employeeId, verified.id),
+          ne(sessions.tokenHash, hashToken(keptToken)),
+        ),
+      )
+      .run();
+    return true;
+  });
 }
 
 function hashToken(token: string): string {

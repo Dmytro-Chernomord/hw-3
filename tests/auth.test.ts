@@ -7,6 +7,7 @@ import { createFirstAdmin } from "../src/employees/first-admin.ts";
 import { createTestDatabase } from "./test-database.ts";
 
 const password = "correct horse battery";
+const newPassword = "brand new staple";
 const loginTime = new Date("2026-01-01T09:00:00Z");
 const sevenDays = 604_800_000;
 /** A well-formed hash that does not match `password`. */
@@ -46,6 +47,20 @@ function getCurrentEmployee(cookie: string) {
 
 function logOut(cookie: string) {
   return request(app).post("/auth/logout").set("Cookie", cookie);
+}
+
+function changePassword(
+  cookie: string,
+  body: string | object = {
+    currentPassword: password,
+    newPassword,
+  },
+) {
+  return request(app)
+    .put("/auth/password")
+    .set("Cookie", cookie)
+    .type("json")
+    .send(body);
 }
 
 const unauthenticated = {
@@ -238,6 +253,84 @@ it("returns 401 for logout without a valid session", async () => {
   }
 });
 
+it("replaces the old password with the new one", async () => {
+  const response = await changePassword(await logInAndGetCookie());
+
+  expect(response.status).toBe(204);
+  const withNew = await login({ username: "olena", password: newPassword });
+  expect(withNew.status).toBe(200);
+  expect((await login()).status).toBe(401);
+});
+
+it("ends only the employee's other sessions on a password change", async () => {
+  await request(app)
+    .post("/employees")
+    .set("Cookie", await logInAndGetCookie())
+    .send({ username: "taras", password, role: "storekeeper" });
+  const taras = sessionCookie(await login({ username: "taras", password }));
+  const phone = await logInAndGetCookie();
+  const computer = await logInAndGetCookie();
+
+  expect((await changePassword(phone)).status).toBe(204);
+
+  expect((await getCurrentEmployee(phone)).status).toBe(200);
+  expect((await getCurrentEmployee(computer)).status).toBe(401);
+  expect((await getCurrentEmployee(taras)).status).toBe(200);
+});
+
+it("changes nothing on a password change with a wrong current password", async () => {
+  const phone = await logInAndGetCookie();
+  const computer = await logInAndGetCookie();
+
+  const response = await changePassword(phone, {
+    currentPassword: "wrong horse battery",
+    newPassword,
+  });
+
+  expect(response.status).toBe(400);
+  expect(response.body).toEqual({
+    error: { code: "INVALID_CURRENT_PASSWORD", message: expect.any(String) },
+  });
+  expect((await getCurrentEmployee(phone)).status).toBe(200);
+  expect((await getCurrentEmployee(computer)).status).toBe(200);
+  expect((await login()).status).toBe(200);
+});
+
+it.each([
+  [
+    "a new password of 11 characters",
+    { currentPassword: password, newPassword: "a".repeat(11) },
+  ],
+  ["no current password", { newPassword }],
+  ["no new password", { currentPassword: password }],
+  ["malformed JSON", '{"currentPassword":'],
+])("returns 400 for a password change with %s", async (_case, body) => {
+  const response = await changePassword(await logInAndGetCookie(), body);
+
+  expect(response.status).toBe(400);
+  expect(response.body).toEqual({
+    error: { code: "VALIDATION_ERROR", message: expect.any(String) },
+  });
+  expect((await login()).status).toBe(200);
+});
+
+it("accepts a new password of 12 characters", async () => {
+  const response = await changePassword(await logInAndGetCookie(), {
+    currentPassword: password,
+    newPassword: "a".repeat(12),
+  });
+
+  expect(response.status).toBe(204);
+});
+
+it("returns 401 for a password change without a session", async () => {
+  const response = await changePassword("");
+
+  expect(response.status).toBe(401);
+  expect(response.body).toEqual(unauthenticated);
+  expect((await login()).status).toBe(200);
+});
+
 it("requires a session for unknown routes, but not for the health check", async () => {
   const unknown = await request(app).get("/unknown");
 
@@ -257,7 +350,7 @@ it("returns a JSON 404 for an unknown route with a session", async () => {
   });
 });
 
-// No endpoint changes employees yet, so these tests change the database directly.
+// A direct database change lands while the password is still being checked.
 it.each([
   ["is deactivated", { deactivatedAt: loginTime }],
   ["gets another password", { passwordHash: otherHash }],
@@ -275,6 +368,50 @@ it.each([
     expect(response.headers["set-cookie"]).toBeUndefined();
   },
 );
+
+it("saves only one of two simultaneous password changes", async () => {
+  const changes = [
+    { cookie: await logInAndGetCookie(), candidate: "first new password" },
+    { cookie: await logInAndGetCookie(), candidate: "second new password" },
+  ];
+
+  const results = await Promise.all(
+    changes.map(async ({ cookie, candidate }) => {
+      const body = { currentPassword: password, newPassword: candidate };
+      return { candidate, response: await changePassword(cookie, body) };
+    }),
+  );
+
+  const saved = results.filter(({ response }) => response.status === 204);
+  const rejected = results.filter(({ response }) => response.status !== 204);
+  expect(saved).toHaveLength(1);
+  expect(rejected[0]?.response.status).toBe(400);
+  expect(rejected[0]?.response.body.error.code).toBe(
+    "INVALID_CURRENT_PASSWORD",
+  );
+  const username = "olena";
+  expect(
+    (await login({ username, password: saved[0]?.candidate })).status,
+  ).toBe(200);
+  expect(
+    (await login({ username, password: rejected[0]?.candidate })).status,
+  ).toBe(401);
+});
+
+it("does not change the password if the employee is deactivated meanwhile", async () => {
+  const cookie = await logInAndGetCookie();
+  const pending = changePassword(cookie).then((response) => response);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  database.db.update(employees).set({ deactivatedAt: loginTime }).run();
+
+  const response = await pending;
+  expect(response.status).toBe(400);
+  expect(response.body.error.code).toBe("INVALID_CURRENT_PASSWORD");
+
+  // A deactivated employee cannot log in, so reactivate them to check.
+  database.db.update(employees).set({ deactivatedAt: null }).run();
+  expect((await login()).status).toBe(200);
+});
 
 // Expired tokens return 401 anyway, so only the database shows the deletion.
 it("deletes the expired sessions of all employees on a successful login only", async () => {
