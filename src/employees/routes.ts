@@ -7,7 +7,12 @@ import { deleteEmployeeSessions } from "../auth/sessions.ts";
 import type { Database } from "../db/database.ts";
 import { employees } from "../db/schema.ts";
 import { ApiError } from "../errors.ts";
-import { jsonBody, stringField, validationError } from "../request-body.ts";
+import {
+  checkField,
+  jsonBody,
+  stringField,
+  validationError,
+} from "../request-body.ts";
 import {
   normalizeUsername,
   toEmployeeResponse,
@@ -152,8 +157,4 @@ function employeeId(param: string): number {
 
 function employeeNotFound(): ApiError {
   return new ApiError(404, "NOT_FOUND", "Employee not found");
-}
-
-function checkField(name: string, problem: string | undefined): void {
-  if (problem) throw validationError(`${name} ${problem}`);
 }

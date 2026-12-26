@@ -16,11 +16,32 @@ export function validationError(message: string): ApiError {
 
 /** Reads a string field from a parsed body, which can be any JSON or undefined. */
 export function stringField(body: unknown, name: string): string {
-  const value = (body as Record<string, unknown> | undefined)?.[name];
+  const value = field(body, name);
   if (typeof value !== "string") {
     throw validationError(`${name} must be a string`);
   }
   return value;
+}
+
+/** Reads a number field that can be null. A missing field counts as null. */
+export function nullableNumberField(
+  body: unknown,
+  name: string,
+): number | null {
+  const value = field(body, name) ?? null;
+  if (value !== null && typeof value !== "number") {
+    throw validationError(`${name} must be a number or null`);
+  }
+  return value;
+}
+
+/** Rejects the request if the field breaks a rule. */
+export function checkField(name: string, problem: string | undefined): void {
+  if (problem) throw validationError(`${name} ${problem}`);
+}
+
+function field(body: unknown, name: string): unknown {
+  return (body as Record<string, unknown> | undefined)?.[name];
 }
 
 function isClientError(error: unknown): boolean {

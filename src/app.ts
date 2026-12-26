@@ -5,6 +5,7 @@ import type { Database } from "./db/database.ts";
 import { employeeRoutes } from "./employees/routes.ts";
 import { errorHandler, notFoundHandler } from "./errors.ts";
 import { healthRoutes } from "./health/routes.ts";
+import { productRoutes } from "./products/routes.ts";
 
 export type AppOptions = {
   /** Returns the current time. Tests replace it to check session expiry. */
@@ -27,6 +28,7 @@ export function createApp(
   app.use(requireSession(db, now));
   app.use(authRoutes(db, { secureCookie }));
   app.use(employeeRoutes(db, now));
+  app.use(productRoutes(db, now));
 
   app.use(notFoundHandler);
   app.use(errorHandler);

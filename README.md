@@ -1,6 +1,6 @@
 # Inventory API
 
-Inventory API for a small shop. Employees log in to use it. It has no inventory logic yet.
+Inventory API for a small shop. Employees log in to use it. It keeps a list of products.
 
 Stack: TypeScript, Express, Drizzle and SQLite.
 
@@ -65,13 +65,20 @@ The server needs `ADMIN_USERNAME` and `ADMIN_PASSWORD` only while there are no e
 - `POST /employees` (admin only) takes `{"username":"...","password":"...","role":"storekeeper"}` and returns `201` with the new employee in the same form as login. The username and password follow the same rules as `ADMIN_USERNAME` and `ADMIN_PASSWORD`. The username is stored in lowercase. If the username is taken, in any letter case, the response is `409 USERNAME_TAKEN`.
 - `POST /employees/:id/deactivate` (admin only) deactivates the employee, ends all their sessions and returns `204`, also when repeated. The employee can no longer log in, but stays in the list with `"active":false` and keeps the username. Deactivation cannot be undone through the API. An unknown id returns `404 NOT_FOUND`. Admins cannot deactivate themselves: the response is `409 CANNOT_DEACTIVATE_SELF`.
 - `PUT /employees/:id/password` (admin only) takes `{"password":"..."}`, sets a new password for the employee, ends all their sessions and returns `204`. The password needs at least 12 characters. A deactivated employee stays deactivated. An unknown id returns `404 NOT_FOUND`. Admins cannot reset their own password: the response is `409 CANNOT_RESET_OWN_PASSWORD`. They change it with `PUT /auth/password`.
+- `GET /products` returns `200 {"products":[...]}` with all products, ordered by id. A product has the form `{"id":1,"sku":"AB-1","name":"Flour","unit":"kg","stock":0,"minimumStock":2.5,"needsReorder":true}`. `minimumStock` is `null` if there is none. `needsReorder` is `true` if the stock is below the minimum stock. The stock of every product is 0 for now, because movements cannot be recorded yet.
+- `GET /products/:id` returns `200 {"product":{...}}` in the same form. An unknown id returns `404 NOT_FOUND`.
+- `POST /products` (admin only) takes `{"sku":"ab-1","name":"Flour","unit":"kg","minimumStock":2.5}` and returns `201 {"product":{...}}` in the same form. If the SKU is taken, in any letter case, the response is `409 SKU_TAKEN`. The fields follow these rules:
+  - `sku`: 1 to 64 Latin letters, digits, `.`, `_`, `-` or `/`. It is stored in uppercase.
+  - `name`: 1 to 200 characters after trimming. Several products can have the same name.
+  - `unit`: `pcs`, `kg`, `l` or `m`.
+  - `minimumStock`: optional, can be `null`. Otherwise greater than 0 and at most 1,000,000: a whole number for `pcs`, up to three decimal places for the other units.
 - All routes except `GET /health` and `POST /auth/login`, including unknown ones, need the session cookie and return `401 UNAUTHENTICATED` without it. A session ends seven days after login.
 - Invalid input returns `400 VALIDATION_ERROR`.
 - Errors use one format: `{"error":{"code":"NOT_FOUND","message":"Route not found"}}`.
 
 Each employee has one role:
 
-- `admin` manages employees and can do everything a storekeeper can.
+- `admin` manages employees and products and can do everything a storekeeper can.
 - `storekeeper` works with the inventory. Admin-only endpoints return `403 FORBIDDEN` for this role.
 
 ## Structure
@@ -83,6 +90,7 @@ Each employee has one role:
 - `src/request-body.ts`: JSON body parsing and validation errors
 - `src/auth/`: passwords, sessions, login and the session and role checks
 - `src/employees/`: employee management, employee rules and the first admin
+- `src/products/`: products and their rules
 - `src/db/`: database connection and schema
 - `src/health/`: health check; each feature gets its own folder
 - `drizzle/`: generated migrations, committed to git
