@@ -1,6 +1,6 @@
 # 05: Deactivate an employee
 
-Status: ready-for-agent
+Status: done
 Blocked by: 03 (Add and list employees)
 Spec: `../spec.md`
 
