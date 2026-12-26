@@ -82,6 +82,28 @@ function recordReceipt(
     .send(body);
 }
 
+function recordIssue(
+  productId: number | string,
+  body: string | object,
+  cookie = adminCookie,
+) {
+  return request(app)
+    .post(`/products/${productId}/issues`)
+    .set("Cookie", cookie)
+    .type("json")
+    .send(body);
+}
+
+/** Adds a product with one receipt of the quantity and returns its id. */
+async function addStockedProduct(
+  quantity: number,
+  fields: object = {},
+): Promise<number> {
+  const id = await addProduct(fields);
+  expect((await recordReceipt(id, { quantity })).status).toBe(201);
+  return id;
+}
+
 function getHistory(
   productId: number | string,
   query = "",
@@ -265,6 +287,201 @@ it("requires a session to record a receipt", async () => {
   expect(response.status).toBe(401);
   expect(response.body.error.code).toBe("UNAUTHENTICATED");
   expect((await getProduct(id)).stock).toBe(0);
+});
+
+it("records an issue for a storekeeper and for an admin", async () => {
+  const storekeeper = await addStorekeeper();
+  const admin = await request(app).get("/auth/me").set("Cookie", adminCookie);
+
+  for (const { sku, cookie, recordedBy } of [
+    {
+      sku: "A",
+      cookie: storekeeper.cookie,
+      recordedBy: { id: storekeeper.id, username: "taras" },
+    },
+    {
+      sku: "B",
+      cookie: adminCookie,
+      recordedBy: { id: admin.body.employee.id, username: "olena" },
+    },
+  ]) {
+    now = new Date("2026-12-26T10:00:00.000Z");
+    const id = await addStockedProduct(10, { sku });
+    now = new Date("2026-12-26T11:00:00.000Z");
+
+    const response = await recordIssue(
+      id,
+      { quantity: 2.5, note: "Sold" },
+      cookie,
+    );
+
+    const movement = {
+      id: expect.any(Number),
+      type: "issue",
+      quantity: 2.5,
+      note: "Sold",
+      recordedBy,
+      recordedAt: "2026-12-26T11:00:00.000Z",
+    };
+    expect(response.status).toBe(201);
+    expect(response.body).toEqual({ movement, stock: 7.5 });
+    expect((await getProduct(id)).stock).toBe(7.5);
+    expect(await listProducts()).toContainEqual(
+      expect.objectContaining({ id, stock: 7.5 }),
+    );
+    expect((await getHistory(id)).body.movements).toEqual([
+      movement,
+      expect.objectContaining({ type: "receipt", quantity: 10 }),
+    ]);
+  }
+});
+
+it.each([
+  ["kg", 10, 10.001],
+  ["pcs", 10, 11],
+])(
+  "rejects an issue in %s of more than the stock",
+  async (unit, stock, quantity) => {
+    const id = await addStockedProduct(stock, { unit });
+    const before = await getHistory(id);
+
+    const response = await recordIssue(id, { quantity });
+
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({
+      error: { code: "INSUFFICIENT_STOCK", message: expect.any(String) },
+    });
+    expect((await getProduct(id)).stock).toBe(stock);
+    expect((await getHistory(id)).body).toEqual(before.body);
+  },
+);
+
+it.each([
+  ["kg", 0.001],
+  ["pcs", 1],
+])(
+  "rejects an issue in %s of a product without movements",
+  async (unit, quantity) => {
+    const id = await addProduct({ unit });
+
+    const response = await recordIssue(id, { quantity });
+
+    expect(response.status).toBe(409);
+    expect(response.body.error.code).toBe("INSUFFICIENT_STOCK");
+    expect((await getProduct(id)).stock).toBe(0);
+    expect((await getHistory(id)).body.movements).toEqual([]);
+  },
+);
+
+it("accepts only one of two issues sent at once that together exceed the stock", async () => {
+  const id = await addStockedProduct(10);
+
+  const responses = await Promise.all([
+    recordIssue(id, { quantity: 6 }),
+    recordIssue(id, { quantity: 6 }),
+  ]);
+
+  expect(responses.map(({ status }) => status).sort()).toEqual([201, 409]);
+  expect((await getProduct(id)).stock).toBe(4);
+  expect((await getHistory(id)).body.movements).toHaveLength(2);
+});
+
+it.each([
+  ["kg", 10, [10]],
+  ["pcs", 3, [3]],
+  // 0.1 + 0.2 is more than 0.3 in floating point.
+  ["kg", 0.3, [0.1, 0.2]],
+  // 0.7 + 0.1 is less than 0.8 in floating point.
+  ["kg", 0.8, [0.7, 0.1]],
+])(
+  "records an issue in %s of the whole stock of %d after receipts of %j",
+  async (unit, quantity, receipts) => {
+    const id = await addProduct({ unit });
+    for (const received of receipts) {
+      await recordReceipt(id, { quantity: received });
+    }
+
+    const response = await recordIssue(id, { quantity });
+
+    expect(response.status).toBe(201);
+    expect(response.body.stock).toBe(0);
+    expect((await getProduct(id)).stock).toBe(0);
+  },
+);
+
+it("marks a product for reordering when an issue takes it below its minimum stock", async () => {
+  const id = await addStockedProduct(10, { minimumStock: 5 });
+
+  await recordIssue(id, { quantity: 5 });
+  expect(await getProduct(id)).toMatchObject({ stock: 5, needsReorder: false });
+
+  await recordIssue(id, { quantity: 0.001 });
+  expect(await getProduct(id)).toMatchObject({
+    stock: 4.999,
+    needsReorder: true,
+  });
+});
+
+it.each([
+  ["a missing note", undefined, null],
+  ["null as the note", null, null],
+  ["a blank note", " \n ", null],
+  ["spaces around the note", " Sold ", "Sold"],
+  ["the longest note", "a".repeat(500), "a".repeat(500)],
+])("records an issue with %s", async (_case, note, expected) => {
+  const id = await addStockedProduct(10);
+
+  const response = await recordIssue(id, { quantity: 1, note });
+
+  expect(response.status).toBe(201);
+  expect(response.body.movement.note).toBe(expected);
+});
+
+it.each([
+  ["a missing quantity", "kg", {}],
+  ["a quantity in a string", "kg", { quantity: "1" }],
+  ["a quantity of 0", "kg", { quantity: 0 }],
+  ["a negative quantity", "kg", { quantity: -1 }],
+  ["a large quantity", "kg", { quantity: 1_000_000.001 }],
+  ["a fractional quantity in pcs", "pcs", { quantity: 1.5 }],
+  ["a quantity that is too precise", "kg", { quantity: 1.0005 }],
+  ["a note that is not a string", "kg", { quantity: 1, note: 17 }],
+  ["a long note", "kg", { quantity: 1, note: "a".repeat(501) }],
+  ["malformed JSON", "kg", '{"quantity":'],
+  ["no body", "kg", ""],
+])("returns 400 for an issue with %s", async (_case, unit, body) => {
+  const id = await addStockedProduct(10, { unit });
+
+  const response = await recordIssue(id, body);
+
+  expect(response.status).toBe(400);
+  expect(response.body).toEqual({
+    error: { code: "VALIDATION_ERROR", message: expect.any(String) },
+  });
+  expect((await getHistory(id)).body.movements).toHaveLength(1);
+  expect((await getProduct(id)).stock).toBe(10);
+});
+
+it("returns 404 for an issue of an unknown product", async () => {
+  expect(await addStockedProduct(10)).toBe(1);
+
+  for (const id of ["999999", "9".repeat(30), "abc", "1.0", "0", "-1"]) {
+    const response = await recordIssue(id, { quantity: 1 });
+
+    expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe("NOT_FOUND");
+  }
+  expect((await getProduct(1)).stock).toBe(10);
+});
+
+it("requires a session to record an issue", async () => {
+  const id = await addStockedProduct(10);
+
+  const response = await recordIssue(id, { quantity: 1 }, "");
+
+  expect(response.status).toBe(401);
+  expect(response.body.error.code).toBe("UNAUTHENTICATED");
+  expect((await getProduct(id)).stock).toBe(10);
 });
 
 it("returns an empty history if a product has no movements", async () => {

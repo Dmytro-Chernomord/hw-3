@@ -1,6 +1,6 @@
 # Inventory API
 
-Inventory API for a small shop. Employees log in to use it. It keeps a list of products, records receipts and computes the stock from them.
+Inventory API for a small shop. Employees log in to use it. It keeps a list of products, records receipts and issues, and computes the stock from them.
 
 Stack: TypeScript, Express, Drizzle and SQLite.
 
@@ -65,7 +65,7 @@ The server needs `ADMIN_USERNAME` and `ADMIN_PASSWORD` only while there are no e
 - `POST /employees` (admin only) takes `{"username":"...","password":"...","role":"storekeeper"}` and returns `201` with the new employee in the same form as login. The username and password follow the same rules as `ADMIN_USERNAME` and `ADMIN_PASSWORD`. The username is stored in lowercase. If the username is taken, in any letter case, the response is `409 USERNAME_TAKEN`.
 - `POST /employees/:id/deactivate` (admin only) deactivates the employee, ends all their sessions and returns `204`, also when repeated. The employee can no longer log in, but stays in the list with `"active":false` and keeps the username. Deactivation cannot be undone through the API. An unknown id returns `404 NOT_FOUND`. Admins cannot deactivate themselves: the response is `409 CANNOT_DEACTIVATE_SELF`.
 - `PUT /employees/:id/password` (admin only) takes `{"password":"..."}`, sets a new password for the employee, ends all their sessions and returns `204`. The password needs at least 12 characters. A deactivated employee stays deactivated. An unknown id returns `404 NOT_FOUND`. Admins cannot reset their own password: the response is `409 CANNOT_RESET_OWN_PASSWORD`. They change it with `PUT /auth/password`.
-- `GET /products` returns `200 {"products":[...]}` with all products, ordered by id. A product has the form `{"id":1,"sku":"AB-1","name":"Flour","unit":"kg","stock":0,"minimumStock":2.5,"needsReorder":true}`. `stock` is the sum of the product's movements. `minimumStock` is `null` if there is none. `needsReorder` is `true` if the stock is below the minimum stock.
+- `GET /products` returns `200 {"products":[...]}` with all products, ordered by id. A product has the form `{"id":1,"sku":"AB-1","name":"Flour","unit":"kg","stock":0,"minimumStock":2.5,"needsReorder":true}`. `stock` is the product's receipts minus its issues. `minimumStock` is `null` if there is none. `needsReorder` is `true` if the stock is below the minimum stock.
 - `GET /products/:id` returns `200 {"product":{...}}` in the same form. An unknown id returns `404 NOT_FOUND`.
 - `POST /products` (admin only) takes `{"sku":"ab-1","name":"Flour","unit":"kg","minimumStock":2.5}` and returns `201 {"product":{...}}` in the same form. If the SKU is taken, in any letter case, the response is `409 SKU_TAKEN`. The fields follow these rules:
   - `sku`: 1 to 64 Latin letters, digits, `.`, `_`, `-` or `/`. It is stored in uppercase.
@@ -75,6 +75,7 @@ The server needs `ADMIN_USERNAME` and `ADMIN_PASSWORD` only while there are no e
 - `POST /products/:id/receipts` takes `{"quantity":2.5,"note":"Invoice 17"}`, adds the quantity to the stock and returns `201 {"movement":{...},"stock":2.5}` with the stock after the receipt. A movement has the form `{"id":1,"type":"receipt","quantity":2.5,"note":"Invoice 17","recordedBy":{"id":1,"username":"olena"},"recordedAt":"2026-12-26T10:00:00.000Z"}`. The employee comes from the session and the time from the server's clock. An unknown product id returns `404 NOT_FOUND`. The fields follow these rules:
   - `quantity`: greater than 0 and at most 1,000,000: a whole number for `pcs`, up to three decimal places for the other units.
   - `note`: optional, can be `null`. At most 500 characters after trimming. An empty note becomes `null`.
+- `POST /products/:id/issues` takes `{"quantity":2.5,"note":"Sold"}`, takes the quantity out of the stock and returns `201 {"movement":{...},"stock":7.5}` with the stock after the issue. The movement has the same form, with the type `issue` and the positive quantity that was sent. The fields follow the same rules as for a receipt. An issue larger than the stock returns `409 INSUFFICIENT_STOCK` and is not recorded. An unknown product id returns `404 NOT_FOUND`.
 - `GET /products/:id/movements` returns `200 {"movements":[...],"nextBefore":7}` with the movements of the product in the same form, newest first. An unknown product id returns `404 NOT_FOUND`. Movements cannot be edited or deleted. The query parameters are optional:
   - `limit`: the largest number of movements to return, from 1 to 200. The default is 50.
   - `before`: a movement id. Only movements with a smaller id are returned. For the next page, send the value of `nextBefore`; it is `null` on the last page.

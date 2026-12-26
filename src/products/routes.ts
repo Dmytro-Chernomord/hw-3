@@ -1,5 +1,5 @@
 import { and, desc, eq, getTableColumns, lt, type SQL, sql } from "drizzle-orm";
-import { type Request, Router } from "express";
+import { type Request, type RequestHandler, Router } from "express";
 import { requireAdmin } from "../auth/require-admin.ts";
 import type { Database } from "../db/database.ts";
 import { employees, movements, products } from "../db/schema.ts";
@@ -83,37 +83,50 @@ export function productRoutes(db: Database, now: () => Date): Router {
       .json({ product: toProductResponse({ ...product, stock: 0 }) });
   });
 
-  router.post<Params>("/products/:id/receipts", jsonBody, (req, res) => {
-    const id = productId(req.params.id);
-    const { employee } = res.locals;
+  router.post("/products/:id/receipts", jsonBody, recordMovement("receipt"));
+  router.post("/products/:id/issues", jsonBody, recordMovement("issue"));
 
-    const result = db.transaction((tx) => {
-      const product = findProduct(tx, id);
-      const quantity = numberField(req.body, "quantity");
-      const note = nullableStringField(req.body, "note")?.trim() || null;
-      checkField("quantity", quantityProblem(quantity, product.unit));
-      if (note !== null) checkField("note", noteProblem(note));
+  function recordMovement(type: "receipt" | "issue"): RequestHandler<Params> {
+    return (req, res) => {
+      const id = productId(req.params.id);
+      const { employee } = res.locals;
 
-      const change = toThousandths(quantity);
-      const movement = tx
-        .insert(movements)
-        .values({
-          productId: id,
-          type: "receipt",
-          quantity: change,
-          note,
-          recordedById: employee.id,
-          recordedAt: now(),
-        })
-        .returning()
-        .get();
-      return { movement, stock: product.stock + change };
-    });
-    res.status(201).json({
-      movement: toMovementResponse(result.movement, employee),
-      stock: fromThousandths(result.stock),
-    });
-  });
+      const result = db.transaction((tx) => {
+        const product = findProduct(tx, id);
+        const quantity = numberField(req.body, "quantity");
+        const note = nullableStringField(req.body, "note")?.trim() || null;
+        checkField("quantity", quantityProblem(quantity, product.unit));
+        if (note !== null) checkField("note", noteProblem(note));
+
+        const change = toThousandths(type === "issue" ? -quantity : quantity);
+        const stock = product.stock + change;
+        if (stock < 0) {
+          throw new ApiError(
+            409,
+            "INSUFFICIENT_STOCK",
+            "Quantity is larger than the stock",
+          );
+        }
+        const movement = tx
+          .insert(movements)
+          .values({
+            productId: id,
+            type,
+            quantity: change,
+            note,
+            recordedById: employee.id,
+            recordedAt: now(),
+          })
+          .returning()
+          .get();
+        return { movement, stock };
+      });
+      res.status(201).json({
+        movement: toMovementResponse(result.movement, employee),
+        stock: fromThousandths(result.stock),
+      });
+    };
+  }
 
   router.get("/products/:id/movements", (req, res) => {
     const { id } = findProduct(db, productId(req.params.id));

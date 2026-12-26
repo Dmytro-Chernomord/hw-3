@@ -20,7 +20,8 @@ export function toMovementResponse(
   return {
     id,
     type,
-    quantity: fromThousandths(quantity),
+    // An issue is stored as a negative change, but shown as it was entered.
+    quantity: fromThousandths(type === "issue" ? -quantity : quantity),
     note,
     recordedBy: { id: recordedBy.id, username: recordedBy.username },
     recordedAt: recordedAt.toISOString(),
