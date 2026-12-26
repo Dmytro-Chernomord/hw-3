@@ -16,6 +16,9 @@ import {
 
 const roles = employees.role.enumValues;
 
+/** Express does not infer the path parameters when `jsonBody` is in between. */
+type Params = { id: string };
+
 export function employeeRoutes(db: Database, now: () => Date): Router {
   const router = Router();
 
@@ -40,18 +43,7 @@ export function employeeRoutes(db: Database, now: () => Date): Router {
 
     const passwordHash = await hashPassword(password);
     const employee = db.transaction((tx) => {
-      // The admin can be deactivated while the password is being hashed.
-      const activeAdmin = tx
-        .select()
-        .from(employees)
-        .where(
-          and(
-            eq(employees.id, res.locals.employee.id),
-            isNull(employees.deactivatedAt),
-          ),
-        )
-        .get();
-      if (!activeAdmin) throw unauthenticated();
+      checkAdminStillActive(tx, res.locals.employee.id);
 
       const [added] = tx
         .insert(employees)
@@ -85,6 +77,33 @@ export function employeeRoutes(db: Database, now: () => Date): Router {
     res.status(204).end();
   });
 
+  router.put<Params>("/employees/:id/password", jsonBody, async (req, res) => {
+    const id = employeeId(req.params.id);
+    if (id === res.locals.employee.id) {
+      throw new ApiError(
+        409,
+        "CANNOT_RESET_OWN_PASSWORD",
+        "Admins cannot reset their own password, only change it",
+      );
+    }
+    const password = stringField(req.body, "password");
+    checkField("password", passwordProblem(password));
+
+    const passwordHash = await hashPassword(password);
+    db.transaction((tx) => {
+      checkAdminStillActive(tx, res.locals.employee.id);
+      // Also works for a deactivated employee, who stays deactivated.
+      const { changes } = tx
+        .update(employees)
+        .set({ passwordHash })
+        .where(eq(employees.id, id))
+        .run();
+      if (changes === 0) throw employeeNotFound();
+      deleteEmployeeSessions(tx, id);
+    });
+    res.status(204).end();
+  });
+
   return router;
 }
 
@@ -110,6 +129,19 @@ function deactivateEmployee(db: Database, id: number, now: Date): boolean {
     deleteEmployeeSessions(tx, id);
     return true;
   });
+}
+
+/** The admin can be deactivated while a password is being hashed. */
+function checkAdminStillActive(
+  db: Pick<Database, "select">,
+  adminId: number,
+): void {
+  const activeAdmin = db
+    .select()
+    .from(employees)
+    .where(and(eq(employees.id, adminId), isNull(employees.deactivatedAt)))
+    .get();
+  if (!activeAdmin) throw unauthenticated();
 }
 
 /** Reads an id from the path. No employee can have an id in another form. */

@@ -11,6 +11,7 @@ const taras = {
   password: "another long password",
   role: "storekeeper",
 };
+const newPassword = "a brand new password";
 
 let database: ReturnType<typeof createTestDatabase>;
 let app: Express;
@@ -59,6 +60,25 @@ function deactivate(id: number | string, cookie = adminCookie) {
   return request(app).post(`/employees/${id}/deactivate`).set("Cookie", cookie);
 }
 
+function resetPassword(
+  id: number | string,
+  body: string | object,
+  cookie = adminCookie,
+) {
+  return request(app)
+    .put(`/employees/${id}/password`)
+    .set("Cookie", cookie)
+    .type("json")
+    .send(body);
+}
+
+async function loginStatus(username: string, password: string) {
+  const response = await request(app)
+    .post("/auth/login")
+    .send({ username, password });
+  return response.status;
+}
+
 function getCurrentEmployee(cookie: string) {
   return request(app).get("/auth/me").set("Cookie", cookie);
 }
@@ -104,6 +124,7 @@ it("forbids a storekeeper to manage employees", async () => {
   for (const response of [
     await listEmployees(cookie),
     await deactivate(id, cookie),
+    await resetPassword(id, { password: newPassword }, cookie),
     await addEmployee({ ...taras, username: "anna" }, cookie),
     // The role is checked before the body.
     await addEmployee('{"username":', cookie),
@@ -121,6 +142,7 @@ it("requires a session to manage employees", async () => {
     await listEmployees(""),
     await addEmployee(taras, ""),
     await deactivate(1, ""),
+    await resetPassword(1, { password: newPassword }, ""),
   ]) {
     expect(response.status).toBe(401);
     expect(response.body.error.code).toBe("UNAUTHENTICATED");
@@ -309,6 +331,119 @@ it.each([
     expect.objectContaining({ username: "olena", active: true }),
     expect.objectContaining({ username: "taras", active: true }),
   ]);
+});
+
+it("replaces an employee's old password on a reset", async () => {
+  const id = await addAndGetId(taras);
+
+  const response = await resetPassword(id, { password: newPassword });
+
+  expect(response.status).toBe(204);
+  expect(await loginStatus("taras", newPassword)).toBe(200);
+  expect(await loginStatus("taras", taras.password)).toBe(401);
+});
+
+it("ends all sessions of the employee on a reset and no others", async () => {
+  const id = await addAndGetId(taras);
+  const anna = { ...taras, username: "anna" };
+  await addEmployee(anna);
+  const phone = await logIn(taras);
+  const computer = await logIn(taras);
+  const annaCookie = await logIn(anna);
+
+  const response = await resetPassword(id, { password: newPassword });
+
+  expect(response.status).toBe(204);
+  for (const cookie of [phone, computer]) {
+    const current = await getCurrentEmployee(cookie);
+    expect(current.status).toBe(401);
+    expect(current.body.error.code).toBe("UNAUTHENTICATED");
+  }
+  for (const cookie of [annaCookie, adminCookie]) {
+    expect((await getCurrentEmployee(cookie)).status).toBe(200);
+  }
+});
+
+it("resets the password of a deactivated employee without reactivating them", async () => {
+  const id = await addAndGetId(taras);
+  await deactivate(id);
+
+  const response = await resetPassword(id, { password: newPassword });
+
+  expect(response.status).toBe(204);
+  expect((await listEmployees()).body.employees).toEqual([
+    expect.objectContaining({ username: "olena", active: true }),
+    expect.objectContaining({ username: "taras", active: false }),
+  ]);
+  expect(await loginStatus("taras", newPassword)).toBe(401);
+  expect(await loginStatus("taras", taras.password)).toBe(401);
+});
+
+it("does not let an admin reset their own password", async () => {
+  const { id } = (await getCurrentEmployee(adminCookie)).body.employee;
+
+  const response = await resetPassword(id, { password: newPassword });
+
+  expect(response.status).toBe(409);
+  expect(response.body).toEqual({
+    error: { code: "CANNOT_RESET_OWN_PASSWORD", message: expect.any(String) },
+  });
+  expect((await getCurrentEmployee(adminCookie)).status).toBe(200);
+  expect(await loginStatus("olena", olena.password)).toBe(200);
+  expect(await loginStatus("olena", newPassword)).toBe(401);
+});
+
+it.each([
+  ["a short password", { password: "elevenchars" }],
+  ["a missing password", {}],
+  ["malformed JSON", '{"password":'],
+])("changes nothing on a reset with %s", async (_case, body) => {
+  const id = await addAndGetId(taras);
+  const cookie = await logIn(taras);
+
+  const response = await resetPassword(id, body);
+
+  expect(response.status).toBe(400);
+  expect(response.body).toEqual({
+    error: { code: "VALIDATION_ERROR", message: expect.any(String) },
+  });
+  expect((await getCurrentEmployee(cookie)).status).toBe(200);
+  expect(await loginStatus("taras", taras.password)).toBe(200);
+});
+
+it.each(["999999", "abc"])(
+  "returns 404 for resetting the password of an employee with the id %j",
+  async (id) => {
+    const response = await resetPassword(id, { password: newPassword });
+
+    expect(response.status).toBe(404);
+    expect(response.body).toEqual({
+      error: { code: "NOT_FOUND", message: expect.any(String) },
+    });
+  },
+);
+
+it("does not reset a password if the admin is deactivated meanwhile", async () => {
+  const kateryna = { ...taras, username: "kateryna", role: "admin" };
+  const katerynaId = await addAndGetId(kateryna);
+  const tarasId = await addAndGetId(taras);
+  const cookie = await logIn(kateryna);
+  const tarasCookie = await logIn(taras);
+
+  // The deactivation lands while the new password is being hashed.
+  const pending = resetPassword(
+    tarasId,
+    { password: newPassword },
+    cookie,
+  ).then((response) => response);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect((await deactivate(katerynaId)).status).toBe(204);
+  const response = await pending;
+
+  expect(response.status).toBe(401);
+  expect(response.body.error.code).toBe("UNAUTHENTICATED");
+  expect((await getCurrentEmployee(tarasCookie)).status).toBe(200);
+  expect(await loginStatus("taras", taras.password)).toBe(200);
 });
 
 it("does not add an employee if the admin is deactivated meanwhile", async () => {
