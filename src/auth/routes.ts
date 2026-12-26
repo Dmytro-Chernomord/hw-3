@@ -1,0 +1,63 @@
+import { eq } from "drizzle-orm";
+import { Router } from "express";
+import type { Database } from "../db/database.ts";
+import { employees } from "../db/schema.ts";
+import {
+  normalizeUsername,
+  toEmployeeResponse,
+  usernameProblem,
+} from "../employees/employee.ts";
+import { ApiError } from "../errors.ts";
+import { jsonBody, stringField } from "../request-body.ts";
+import { verifyPassword } from "./password.ts";
+import { setSessionCookie } from "./session-cookie.ts";
+import { createSession } from "./sessions.ts";
+
+type LoginOptions = { now: () => Date; secureCookie: boolean };
+
+/** Login is separate from the other auth routes because it needs no session. */
+export function loginRoutes(
+  db: Database,
+  { now, secureCookie }: LoginOptions,
+): Router {
+  const router = Router();
+
+  router.post("/auth/login", jsonBody, async (req, res) => {
+    const username = stringField(req.body, "username");
+    const password = stringField(req.body, "password");
+
+    const employee = usernameProblem(username)
+      ? undefined
+      : db
+          .select()
+          .from(employees)
+          .where(eq(employees.username, normalizeUsername(username)))
+          .get();
+    // Runs for an unknown username too, so that the response time is the same.
+    const matches = await verifyPassword(password, employee?.passwordHash);
+    const token =
+      employee && matches ? createSession(db, employee, now()) : undefined;
+    if (!employee || !token) {
+      throw new ApiError(
+        401,
+        "INVALID_CREDENTIALS",
+        "Invalid username or password",
+      );
+    }
+
+    setSessionCookie(res, token, secureCookie);
+    res.json({ employee: toEmployeeResponse(employee) });
+  });
+
+  return router;
+}
+
+export function authRoutes(): Router {
+  const router = Router();
+
+  router.get("/auth/me", (_req, res) => {
+    res.json({ employee: toEmployeeResponse(res.locals.employee) });
+  });
+
+  return router;
+}

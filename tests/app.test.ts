@@ -19,12 +19,3 @@ it("GET /health returns 200 when the database is available", async () => {
   expect(response.status).toBe(200);
   expect(response.body).toEqual({ status: "ok" });
 });
-
-it("returns a JSON 404 for an unknown route", async () => {
-  const response = await request(createApp(database.db)).get("/unknown");
-
-  expect(response.status).toBe(404);
-  expect(response.body).toEqual({
-    error: { code: "NOT_FOUND", message: "Route not found" },
-  });
-});

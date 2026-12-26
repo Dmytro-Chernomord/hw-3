@@ -1,12 +1,15 @@
 import { createApp } from "./app.ts";
 import { loadConfig } from "./config.ts";
 import { openDatabase } from "./db/database.ts";
+import { createFirstAdmin } from "./employees/first-admin.ts";
 
-function start(): void {
+async function start(): Promise<void> {
   const config = loadConfig(process.env);
   const db = openDatabase(config.databasePath);
+  await createFirstAdmin(db, config.firstAdmin);
 
-  const server = createApp(db).listen(config.port, (error) => {
+  const app = createApp(db, { secureCookie: config.production });
+  const server = app.listen(config.port, (error) => {
     if (error) fail(error);
     console.log(`Server is listening on http://localhost:${config.port}`);
   });
@@ -26,8 +29,4 @@ function fail(error: unknown): never {
   process.exit(1);
 }
 
-try {
-  start();
-} catch (error) {
-  fail(error);
-}
+start().catch(fail);

@@ -1,6 +1,6 @@
 # Inventory API
 
-Inventory API for a small shop. This is the project skeleton: it has a database connection, tests and a health check, but no business logic yet.
+Inventory API for a small shop. Employees log in to use it. It has no inventory logic yet.
 
 Stack: TypeScript, Express, Drizzle and SQLite.
 
@@ -12,20 +12,34 @@ Node.js 26 or later. Node runs the TypeScript files directly, so there is no bui
 
 ```sh
 npm install
-npm start
-curl -i http://localhost:3000/health
+cp .env.example .env
 ```
 
-On start, the server creates the database file if needed and applies pending migrations.
+Set `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env`. Then start the server and log in:
+
+```sh
+npm start
+curl -i -c cookies.txt -H 'Content-Type: application/json' \
+  -d '{"username":"<username>","password":"<password>"}' \
+  http://localhost:3000/auth/login
+curl -i -b cookies.txt http://localhost:3000/auth/me
+```
+
+On start, the server creates the database file if needed and applies pending migrations. If there are no employees, it also creates the first admin.
 
 ## Configuration
 
-Defaults work without any setup. To change them, copy `.env.example` to `.env`.
+The server reads these variables from `.env` or the environment.
 
-| Variable        | Default               | Meaning                     |
-| --------------- | --------------------- | --------------------------- |
-| `PORT`          | `3000`                | HTTP port                   |
-| `DATABASE_PATH` | `./data/inventory.db` | Path to the SQLite database |
+| Variable         | Default               | Meaning                                                                                     |
+| ---------------- | --------------------- | ------------------------------------------------------------------------------------------- |
+| `PORT`           | `3000`                | HTTP port                                                                                   |
+| `DATABASE_PATH`  | `./data/inventory.db` | Path to the SQLite database                                                                 |
+| `ADMIN_USERNAME` | none                  | Username of the first admin: 3 to 32 Latin letters, digits, `.`, `_` or `-`                 |
+| `ADMIN_PASSWORD` | none                  | Password of the first admin: at least 12 characters                                         |
+| `NODE_ENV`       | none                  | Set to `production` in production, so that browsers send the session cookie only over HTTPS |
+
+The server needs `ADMIN_USERNAME` and `ADMIN_PASSWORD` only while there are no employees, and does not start without them then. Later it ignores them, so remove `ADMIN_PASSWORD` after the first start.
 
 ## Commands
 
@@ -43,15 +57,22 @@ Defaults work without any setup. To change them, copy `.env.example` to `.env`.
 ## API
 
 - `GET /health` returns `200 {"status":"ok"}`, or `503 {"status":"error"}` if the database is unavailable.
+- `POST /auth/login` takes `{"username":"...","password":"..."}`, sets the `session` cookie and returns `200 {"employee":{"id":1,"username":"olena","role":"admin","active":true}}`. A failed login returns `401 INVALID_CREDENTIALS`.
+- `GET /auth/me` returns the logged-in employee in the same form.
+- All other routes, including unknown ones, need the session cookie and return `401 UNAUTHENTICATED` without it. A session ends seven days after login.
+- Invalid input returns `400 VALIDATION_ERROR`.
 - Errors use one format: `{"error":{"code":"NOT_FOUND","message":"Route not found"}}`.
 
 ## Structure
 
-- `src/app.ts`: `createApp(db)` builds the Express app
+- `src/app.ts`: `createApp(db, options)` builds the Express app
 - `src/server.ts`: starts and stops the server
 - `src/config.ts`: reads environment variables
 - `src/errors.ts`: JSON error responses
+- `src/request-body.ts`: JSON body parsing and validation errors
+- `src/auth/`: passwords, sessions, login and the session check
+- `src/employees/`: employee rules and the first admin
 - `src/db/`: database connection and schema
 - `src/health/`: health check; each feature gets its own folder
 - `drizzle/`: generated migrations, committed to git
-- `tests/`: tests that call the HTTP API through `createApp`, with a temporary database
+- `tests/`: tests that call the HTTP API through `createApp`, and `createFirstAdmin` directly, with a temporary database
