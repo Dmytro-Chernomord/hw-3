@@ -60,9 +60,16 @@ The server needs `ADMIN_USERNAME` and `ADMIN_PASSWORD` only while there are no e
 - `POST /auth/login` takes `{"username":"...","password":"..."}`, sets the `session` cookie and returns `200 {"employee":{"id":1,"username":"olena","role":"admin","active":true}}`. A failed login returns `401 INVALID_CREDENTIALS`. If the request has a session cookie, a successful login ends that session.
 - `POST /auth/logout` ends the current session, clears the cookie and returns `204`. Other sessions of the employee keep working.
 - `GET /auth/me` returns the logged-in employee in the same form.
+- `GET /employees` (admin only) returns `200 {"employees":[...]}` with all employees in the same form, ordered by id.
+- `POST /employees` (admin only) takes `{"username":"...","password":"...","role":"storekeeper"}` and returns `201` with the new employee in the same form as login. The username and password follow the same rules as `ADMIN_USERNAME` and `ADMIN_PASSWORD`. The username is stored in lowercase. If the username is taken, in any letter case, the response is `409 USERNAME_TAKEN`.
 - All routes except `GET /health` and `POST /auth/login`, including unknown ones, need the session cookie and return `401 UNAUTHENTICATED` without it. A session ends seven days after login.
 - Invalid input returns `400 VALIDATION_ERROR`.
 - Errors use one format: `{"error":{"code":"NOT_FOUND","message":"Route not found"}}`.
+
+Each employee has one role:
+
+- `admin` manages employees and can do everything a storekeeper can.
+- `storekeeper` works with the inventory. Admin-only endpoints return `403 FORBIDDEN` for this role.
 
 ## Structure
 
@@ -71,8 +78,8 @@ The server needs `ADMIN_USERNAME` and `ADMIN_PASSWORD` only while there are no e
 - `src/config.ts`: reads environment variables
 - `src/errors.ts`: JSON error responses
 - `src/request-body.ts`: JSON body parsing and validation errors
-- `src/auth/`: passwords, sessions, login and the session check
-- `src/employees/`: employee rules and the first admin
+- `src/auth/`: passwords, sessions, login and the session and role checks
+- `src/employees/`: employee management, employee rules and the first admin
 - `src/db/`: database connection and schema
 - `src/health/`: health check; each feature gets its own folder
 - `drizzle/`: generated migrations, committed to git
