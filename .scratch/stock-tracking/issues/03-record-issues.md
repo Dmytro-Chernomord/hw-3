@@ -1,6 +1,6 @@
 # 03: Record issues
 
-Status: ready-for-agent
+Status: done
 
 **Blocked by:** 02 (Record receipts and view history)
 
