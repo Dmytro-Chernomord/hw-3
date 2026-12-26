@@ -58,6 +58,10 @@ function changeProduct(
     .send(body);
 }
 
+function deleteProduct(id: number | string, cookie = adminCookie) {
+  return request(app).delete(`/products/${id}`).set("Cookie", cookie);
+}
+
 function recordMovement(
   id: number,
   kind: "receipts" | "issues",
@@ -521,3 +525,96 @@ it("marks a product for reordering by its new minimum stock", async () => {
     expect((await getProduct(product.id)).body).toEqual(response.body);
   }
 });
+
+it("deletes a product without movements", async () => {
+  const { id } = (await addProduct(flour)).body.product;
+  const other = (await addProduct({ ...flour, sku: "ab-2" })).body.product;
+  // Movements of another product do not matter.
+  expect(
+    (await recordMovement(other.id, "receipts", { quantity: 3 })).status,
+  ).toBe(201);
+
+  const response = await deleteProduct(id);
+
+  expect(response.status).toBe(204);
+  expect(response.text).toBe("");
+  // The second deletion finds nothing.
+  for (const later of [await getProduct(id), await deleteProduct(id)]) {
+    expect(later.status).toBe(404);
+    expect(later.body.error.code).toBe("NOT_FOUND");
+  }
+  expect((await listProducts()).body).toEqual({
+    products: [{ ...other, stock: 3, needsReorder: false }],
+  });
+});
+
+it("does not delete a product with movements", async () => {
+  const { id } = (await addProduct(flour)).body.product;
+  // The movements add up to 0, but the history must stay.
+  for (const kind of ["receipts", "issues"] as const) {
+    expect((await recordMovement(id, kind, { quantity: 2 })).status).toBe(201);
+  }
+  const product = (await getProduct(id)).body;
+  expect(product.product.stock).toBe(0);
+  const history = (await getHistory(id)).body;
+  expect(history.movements).toHaveLength(2);
+
+  const response = await deleteProduct(id);
+
+  expect(response.status).toBe(409);
+  expect(response.body).toEqual({
+    error: { code: "PRODUCT_HAS_MOVEMENTS", message: expect.any(String) },
+  });
+  expect((await getProduct(id)).body).toEqual(product);
+  expect((await getHistory(id)).body).toEqual(history);
+});
+
+it("gives a new id to a product with the SKU of a deleted one", async () => {
+  const { product } = (await addProduct(flour)).body;
+  expect((await deleteProduct(product.id)).status).toBe(204);
+
+  const response = await addProduct(flour);
+
+  expect(response.status).toBe(201);
+  expect(response.body.product.sku).toBe(product.sku);
+  expect(response.body.product.id).not.toBe(product.id);
+  expect((await getProduct(product.id)).status).toBe(404);
+  expect((await listProducts()).body.products).toEqual([response.body.product]);
+});
+
+it("forbids a storekeeper to delete a product", async () => {
+  const { product } = (await addProduct(flour)).body;
+  const cookie = await logInStorekeeper();
+
+  // The role is checked before the id.
+  for (const id of [product.id, 999999]) {
+    const response = await deleteProduct(id, cookie);
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe("FORBIDDEN");
+  }
+  expect((await getProduct(product.id)).body).toEqual({ product });
+});
+
+it("requires a session to delete a product", async () => {
+  const { product } = (await addProduct(flour)).body;
+
+  const response = await deleteProduct(product.id, "");
+
+  expect(response.status).toBe(401);
+  expect(response.body.error.code).toBe("UNAUTHENTICATED");
+  expect((await getProduct(product.id)).body).toEqual({ product });
+});
+
+it.each(["999999", "abc", "1.0", "-1", "%zz"])(
+  "returns 404 for deleting a product with the id %j",
+  async (id) => {
+    const { product } = (await addProduct(flour)).body;
+    expect(product.id).toBe(1);
+
+    const response = await deleteProduct(id);
+
+    expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe("NOT_FOUND");
+    expect((await getProduct(product.id)).body).toEqual({ product });
+  },
+);

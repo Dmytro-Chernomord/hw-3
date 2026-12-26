@@ -39,7 +39,7 @@ const changeableFields = ["sku", "name", "unit", "minimumStock"];
 const defaultPageSize = 50;
 const maxPageSize = 200;
 
-/** Express does not infer the path parameters when `jsonBody` is in between. */
+/** Express does not infer the path parameters when middleware is in between. */
 type Params = { id: string };
 
 export function productRoutes(db: Database, now: () => Date): Router {
@@ -119,6 +119,23 @@ export function productRoutes(db: Database, now: () => Date): Router {
       return { ...current, ...changes };
     });
     res.json({ product: toProductResponse(product) });
+  });
+
+  router.delete<Params>("/products/:id", requireAdmin, (req, res) => {
+    const id = productId(req.params.id);
+
+    db.transaction((tx) => {
+      findProduct(tx, id);
+      if (hasMovements(tx, id)) {
+        throw new ApiError(
+          409,
+          "PRODUCT_HAS_MOVEMENTS",
+          "A product with movements cannot be deleted",
+        );
+      }
+      tx.delete(products).where(eq(products.id, id)).run();
+    });
+    res.status(204).end();
   });
 
   router.post("/products/:id/receipts", jsonBody, recordMovement("receipt"));
