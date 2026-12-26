@@ -10,8 +10,12 @@ import {
 import { ApiError } from "../errors.ts";
 import { jsonBody, stringField } from "../request-body.ts";
 import { verifyPassword } from "./password.ts";
-import { setSessionCookie } from "./session-cookie.ts";
-import { createSession } from "./sessions.ts";
+import {
+  clearSessionCookie,
+  readSessionToken,
+  setSessionCookie,
+} from "./session-cookie.ts";
+import { createSession, deleteSession } from "./sessions.ts";
 
 type LoginOptions = { now: () => Date; secureCookie: boolean };
 
@@ -36,7 +40,9 @@ export function loginRoutes(
     // Runs for an unknown username too, so that the response time is the same.
     const matches = await verifyPassword(password, employee?.passwordHash);
     const token =
-      employee && matches ? createSession(db, employee, now()) : undefined;
+      employee && matches
+        ? createSession(db, employee, readSessionToken(req), now())
+        : undefined;
     if (!employee || !token) {
       throw new ApiError(
         401,
@@ -52,8 +58,17 @@ export function loginRoutes(
   return router;
 }
 
-export function authRoutes(): Router {
+export function authRoutes(
+  db: Database,
+  { secureCookie }: { secureCookie: boolean },
+): Router {
   const router = Router();
+
+  router.post("/auth/logout", (_req, res) => {
+    deleteSession(db, res.locals.sessionToken);
+    clearSessionCookie(res, secureCookie);
+    res.status(204).end();
+  });
 
   router.get("/auth/me", (_req, res) => {
     res.json({ employee: toEmployeeResponse(res.locals.employee) });

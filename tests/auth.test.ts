@@ -1,8 +1,8 @@
 import type { Express } from "express";
-import request from "supertest";
+import request, { type Response } from "supertest";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createApp } from "../src/app.ts";
-import { employees } from "../src/db/schema.ts";
+import { employees, sessions } from "../src/db/schema.ts";
 import { createFirstAdmin } from "../src/employees/first-admin.ts";
 import { createTestDatabase } from "./test-database.ts";
 
@@ -32,13 +32,20 @@ function login(credentials: object = { username: "olena", password }) {
 }
 
 /** Returns the session cookie as a browser would send it back. */
-async function logInAndGetCookie(): Promise<string> {
-  const response = await login();
+function sessionCookie(response: Response): string {
   return response.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
+}
+
+async function logInAndGetCookie(): Promise<string> {
+  return sessionCookie(await login());
 }
 
 function getCurrentEmployee(cookie: string) {
   return request(app).get("/auth/me").set("Cookie", cookie);
+}
+
+function logOut(cookie: string) {
+  return request(app).post("/auth/logout").set("Cookie", cookie);
 }
 
 const unauthenticated = {
@@ -175,6 +182,62 @@ it("keeps several sessions of one employee working", async () => {
   expect((await getCurrentEmployee(computer)).status).toBe(200);
 });
 
+it("replaces the session whose cookie is sent with a successful login", async () => {
+  const oldCookie = await logInAndGetCookie();
+
+  const response = await login().set("Cookie", oldCookie);
+
+  expect(response.status).toBe(200);
+  const newCookie = sessionCookie(response);
+  expect(newCookie).not.toBe(oldCookie);
+  expect((await getCurrentEmployee(newCookie)).status).toBe(200);
+  expect((await getCurrentEmployee(oldCookie)).status).toBe(401);
+});
+
+it("keeps the session whose cookie is sent with a failed login", async () => {
+  const cookie = await logInAndGetCookie();
+
+  const response = await login({
+    username: "olena",
+    password: "wrong horse battery",
+  }).set("Cookie", cookie);
+
+  expect(response.status).toBe(401);
+  expect((await getCurrentEmployee(cookie)).status).toBe(200);
+});
+
+it("ends only the current session on logout and clears the cookie", async () => {
+  const phone = await logInAndGetCookie();
+  const computer = await logInAndGetCookie();
+
+  const response = await logOut(phone);
+
+  expect(response.status).toBe(204);
+  expect(response.headers["set-cookie"]).toHaveLength(1);
+  const [value, ...attributes] =
+    response.headers["set-cookie"]?.[0]?.split("; ") ?? [];
+  expect(value).toBe("session=");
+  expect(attributes).toEqual(
+    expect.arrayContaining(["Path=/", "Expires=Thu, 01 Jan 1970 00:00:00 GMT"]),
+  );
+  const afterLogout = await getCurrentEmployee(phone);
+  expect(afterLogout.status).toBe(401);
+  expect(afterLogout.body).toEqual(unauthenticated);
+  expect((await getCurrentEmployee(computer)).status).toBe(200);
+});
+
+it("returns 401 for logout without a valid session", async () => {
+  const cookie = await logInAndGetCookie();
+  await logOut(cookie);
+
+  for (const invalid of ["", cookie]) {
+    const response = await logOut(invalid);
+
+    expect(response.status).toBe(401);
+    expect(response.body).toEqual(unauthenticated);
+  }
+});
+
 it("requires a session for unknown routes, but not for the health check", async () => {
   const unknown = await request(app).get("/unknown");
 
@@ -212,6 +275,29 @@ it.each([
     expect(response.headers["set-cookie"]).toBeUndefined();
   },
 );
+
+// Expired tokens return 401 anyway, so only the database shows the deletion.
+it("deletes the expired sessions of all employees on a successful login only", async () => {
+  const [olena] = database.db.select().from(employees).all();
+  if (!olena) throw new Error("The first admin is missing");
+  const { id: _id, ...copy } = olena;
+  database.db
+    .insert(employees)
+    .values({ ...copy, username: "taras" })
+    .run();
+  await login();
+  await login({ username: "taras", password });
+  now = new Date(loginTime.getTime() + 1);
+  const validCookie = await logInAndGetCookie();
+  now = new Date(loginTime.getTime() + sevenDays);
+
+  await login({ username: "olena", password: "wrong horse battery" });
+  expect(database.db.select().from(sessions).all()).toHaveLength(3);
+
+  await login();
+  expect(database.db.select().from(sessions).all()).toHaveLength(2);
+  expect((await getCurrentEmployee(validCookie)).status).toBe(200);
+});
 
 it("stores neither the password nor the token in plain text", async () => {
   const token = (await logInAndGetCookie()).replace("session=", "");

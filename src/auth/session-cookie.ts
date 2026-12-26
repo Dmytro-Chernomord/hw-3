@@ -2,6 +2,11 @@ import type { Request, Response } from "express";
 import { sessionLifetime } from "./sessions.ts";
 
 const cookieName = "session";
+const cookieAttributes = {
+  httpOnly: true,
+  sameSite: "strict",
+  path: "/",
+} as const;
 
 export function setSessionCookie(
   res: Response,
@@ -9,12 +14,14 @@ export function setSessionCookie(
   secure: boolean,
 ): void {
   res.cookie(cookieName, token, {
-    httpOnly: true,
-    sameSite: "strict",
-    path: "/",
+    ...cookieAttributes,
     secure,
     maxAge: sessionLifetime,
   });
+}
+
+export function clearSessionCookie(res: Response, secure: boolean): void {
+  res.clearCookie(cookieName, { ...cookieAttributes, secure });
 }
 
 export function readSessionToken(req: Request): string | undefined {

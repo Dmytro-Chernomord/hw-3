@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq, gt, lte } from "drizzle-orm";
 import type { Database } from "../db/database.ts";
 import { employees, sessions } from "../db/schema.ts";
 import type { Employee } from "../employees/employee.ts";
@@ -8,12 +8,15 @@ import type { Employee } from "../employees/employee.ts";
 export const sessionLifetime = 7 * 24 * 60 * 60 * 1000;
 
 /**
- * Creates a session and returns its token. Returns undefined if the employee
- * was deactivated or got another password after `verified` was read.
+ * Creates a session and returns its token. Also deletes the session of
+ * `replacedToken`, if any, and the expired sessions of all employees. Changes
+ * nothing and returns undefined if the employee was deactivated or got another
+ * password after `verified` was read.
  */
 export function createSession(
   db: Database,
   verified: Employee,
+  replacedToken: string | undefined,
   now: Date,
 ): string | undefined {
   return db.transaction((tx) => {
@@ -29,6 +32,9 @@ export function createSession(
     ) {
       return undefined;
     }
+
+    if (replacedToken) deleteSession(tx, replacedToken);
+    tx.delete(sessions).where(lte(sessions.expiresAt, now)).run();
 
     const token = randomBytes(32).toString("base64url");
     tx.insert(sessions)
@@ -58,6 +64,16 @@ export function findSessionEmployee(
       ),
     )
     .get()?.employee;
+}
+
+/** Accepts a transaction too. */
+export function deleteSession(
+  db: Pick<Database, "delete">,
+  token: string,
+): void {
+  db.delete(sessions)
+    .where(eq(sessions.tokenHash, hashToken(token)))
+    .run();
 }
 
 function hashToken(token: string): string {

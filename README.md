@@ -57,9 +57,10 @@ The server needs `ADMIN_USERNAME` and `ADMIN_PASSWORD` only while there are no e
 ## API
 
 - `GET /health` returns `200 {"status":"ok"}`, or `503 {"status":"error"}` if the database is unavailable.
-- `POST /auth/login` takes `{"username":"...","password":"..."}`, sets the `session` cookie and returns `200 {"employee":{"id":1,"username":"olena","role":"admin","active":true}}`. A failed login returns `401 INVALID_CREDENTIALS`.
+- `POST /auth/login` takes `{"username":"...","password":"..."}`, sets the `session` cookie and returns `200 {"employee":{"id":1,"username":"olena","role":"admin","active":true}}`. A failed login returns `401 INVALID_CREDENTIALS`. If the request has a session cookie, a successful login ends that session.
+- `POST /auth/logout` ends the current session, clears the cookie and returns `204`. Other sessions of the employee keep working.
 - `GET /auth/me` returns the logged-in employee in the same form.
-- All other routes, including unknown ones, need the session cookie and return `401 UNAUTHENTICATED` without it. A session ends seven days after login.
+- All routes except `GET /health` and `POST /auth/login`, including unknown ones, need the session cookie and return `401 UNAUTHENTICATED` without it. A session ends seven days after login.
 - Invalid input returns `400 VALIDATION_ERROR`.
 - Errors use one format: `{"error":{"code":"NOT_FOUND","message":"Route not found"}}`.
 

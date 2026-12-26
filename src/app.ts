@@ -24,7 +24,7 @@ export function createApp(
 
   // Every route below needs a session. Add new routes here.
   app.use(requireSession(db, now));
-  app.use(authRoutes());
+  app.use(authRoutes(db, { secureCookie }));
 
   app.use(notFoundHandler);
   app.use(errorHandler);
