@@ -1,6 +1,6 @@
 # 04: Record corrections
 
-Status: ready-for-agent
+Status: done
 
 **Blocked by:** 03 (Record issues)
 
