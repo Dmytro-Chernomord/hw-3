@@ -1,6 +1,6 @@
 # 02: Log out and clean up sessions
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01 (Log in as the first admin)
 Spec: `../spec.md`
 
