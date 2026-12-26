@@ -1,6 +1,6 @@
 # 06: Delete a product
 
-Status: ready-for-agent
+Status: done
 
 **Blocked by:** 02 (Record receipts and view history)
 
