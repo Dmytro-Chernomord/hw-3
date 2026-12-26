@@ -1,9 +1,7 @@
-import { eq } from "drizzle-orm";
 import type { Express } from "express";
 import request from "supertest";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createApp } from "../src/app.ts";
-import { employees } from "../src/db/schema.ts";
 import { createFirstAdmin } from "../src/employees/first-admin.ts";
 import { createTestDatabase } from "./test-database.ts";
 
@@ -51,6 +49,20 @@ function listEmployees(cookie = adminCookie) {
   return request(app).get("/employees").set("Cookie", cookie);
 }
 
+async function addAndGetId(body: object): Promise<number> {
+  const response = await addEmployee(body);
+  expect(response.status).toBe(201);
+  return response.body.employee.id;
+}
+
+function deactivate(id: number | string, cookie = adminCookie) {
+  return request(app).post(`/employees/${id}/deactivate`).set("Cookie", cookie);
+}
+
+function getCurrentEmployee(cookie: string) {
+  return request(app).get("/auth/me").set("Cookie", cookie);
+}
+
 it("lists all employees ordered by id", async () => {
   // Alphabetical order would differ from the order of ids.
   await addEmployee(taras);
@@ -74,13 +86,8 @@ it("lists all employees ordered by id", async () => {
 });
 
 it("lists a deactivated employee as not active", async () => {
-  await addEmployee(taras);
-  // No endpoint deactivates employees yet.
-  database.db
-    .update(employees)
-    .set({ deactivatedAt: new Date() })
-    .where(eq(employees.username, "taras"))
-    .run();
+  const id = await addAndGetId(taras);
+  expect((await deactivate(id)).status).toBe(204);
 
   const response = await listEmployees();
 
@@ -91,11 +98,12 @@ it("lists a deactivated employee as not active", async () => {
 });
 
 it("forbids a storekeeper to manage employees", async () => {
-  await addEmployee(taras);
+  const id = await addAndGetId(taras);
   const cookie = await logIn(taras);
 
   for (const response of [
     await listEmployees(cookie),
+    await deactivate(id, cookie),
     await addEmployee({ ...taras, username: "anna" }, cookie),
     // The role is checked before the body.
     await addEmployee('{"username":', cookie),
@@ -112,6 +120,7 @@ it("requires a session to manage employees", async () => {
   for (const response of [
     await listEmployees(""),
     await addEmployee(taras, ""),
+    await deactivate(1, ""),
   ]) {
     expect(response.status).toBe(401);
     expect(response.body.error.code).toBe("UNAUTHENTICATED");
@@ -200,4 +209,123 @@ it.each([
   ["the shortest password", { ...taras, password: "twelve chars" }],
 ])("adds an employee with %s", async (_case, body) => {
   expect((await addEmployee(body)).status).toBe(201);
+});
+
+it("ends all sessions of a deactivated employee and no others", async () => {
+  const id = await addAndGetId(taras);
+  const phone = await logIn(taras);
+  const computer = await logIn(taras);
+
+  expect((await deactivate(id)).status).toBe(204);
+
+  for (const cookie of [phone, computer]) {
+    const response = await getCurrentEmployee(cookie);
+    expect(response.status).toBe(401);
+    expect(response.body.error.code).toBe("UNAUTHENTICATED");
+  }
+  expect((await getCurrentEmployee(adminCookie)).status).toBe(200);
+});
+
+it("returns 204 for a repeated deactivation", async () => {
+  const id = await addAndGetId(taras);
+  await deactivate(id);
+
+  expect((await deactivate(id)).status).toBe(204);
+});
+
+it("rejects login of a deactivated employee like a wrong password", async () => {
+  const id = await addAndGetId(taras);
+  const { username, password } = taras;
+  const wrongPassword = await request(app)
+    .post("/auth/login")
+    .send({ username, password: "wrong long password" });
+  await deactivate(id);
+
+  const response = await request(app)
+    .post("/auth/login")
+    .send({ username, password });
+
+  expect(response.status).toBe(401);
+  expect(response.body.error.code).toBe("INVALID_CREDENTIALS");
+  expect(response.body).toEqual(wrongPassword.body);
+  expect(response.headers["set-cookie"]).toBeUndefined();
+});
+
+it("keeps the username of a deactivated employee taken", async () => {
+  await deactivate(await addAndGetId(taras));
+
+  const response = await addEmployee(taras);
+
+  expect(response.status).toBe(409);
+  expect(response.body.error.code).toBe("USERNAME_TAKEN");
+});
+
+it("lets an admin deactivate another admin", async () => {
+  const kateryna = { ...taras, username: "kateryna", role: "admin" };
+  const id = await addAndGetId(kateryna);
+  const cookie = await logIn(kateryna);
+
+  expect((await deactivate(id)).status).toBe(204);
+
+  expect((await listEmployees(cookie)).status).toBe(401);
+});
+
+it("does not let an admin deactivate themselves", async () => {
+  const { id } = (await getCurrentEmployee(adminCookie)).body.employee;
+
+  const response = await deactivate(id);
+
+  expect(response.status).toBe(409);
+  expect(response.body).toEqual({
+    error: { code: "CANNOT_DEACTIVATE_SELF", message: expect.any(String) },
+  });
+  const current = await getCurrentEmployee(adminCookie);
+  expect(current.status).toBe(200);
+  expect(current.body.employee.active).toBe(true);
+});
+
+it.each([
+  "999999",
+  "9".repeat(30),
+  "abc",
+  "1.5",
+  "-1",
+  "0x2",
+  "2e0",
+  "%20",
+  // Not valid URL encoding.
+  "%zz",
+])("returns 404 for deactivating an employee with the id %j", async (id) => {
+  // Has the id 2, which "0x2" and "2e0" must not match.
+  expect(await addAndGetId(taras)).toBe(2);
+
+  const response = await deactivate(id);
+
+  expect(response.status).toBe(404);
+  expect(response.body).toEqual({
+    error: { code: "NOT_FOUND", message: expect.any(String) },
+  });
+  expect((await listEmployees()).body.employees).toEqual([
+    expect.objectContaining({ username: "olena", active: true }),
+    expect.objectContaining({ username: "taras", active: true }),
+  ]);
+});
+
+it("does not add an employee if the admin is deactivated meanwhile", async () => {
+  const kateryna = { ...taras, username: "kateryna", role: "admin" };
+  const id = await addAndGetId(kateryna);
+  const cookie = await logIn(kateryna);
+
+  // The deactivation lands while the new employee's password is being hashed.
+  const pending = addEmployee(taras, cookie).then((response) => response);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect((await deactivate(id)).status).toBe(204);
+  const response = await pending;
+
+  expect(response.status).toBe(401);
+  expect(response.body.error.code).toBe("UNAUTHENTICATED");
+  expect((await listEmployees()).body.employees).toEqual([
+    expect.objectContaining({ username: "olena" }),
+    expect.objectContaining({ username: "kateryna" }),
+  ]);
 });

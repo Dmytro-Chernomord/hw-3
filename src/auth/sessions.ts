@@ -76,6 +76,14 @@ export function deleteSession(
     .run();
 }
 
+/** Accepts a transaction too. */
+export function deleteEmployeeSessions(
+  db: Pick<Database, "delete">,
+  employeeId: number,
+): void {
+  db.delete(sessions).where(eq(sessions.employeeId, employeeId)).run();
+}
+
 /**
  * Saves a new password hash and deletes all sessions of the employee except the
  * one of `keptToken`. Changes nothing and returns false if the employee was

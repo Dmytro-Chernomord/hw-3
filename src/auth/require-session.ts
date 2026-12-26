@@ -21,10 +21,14 @@ export function requireSession(db: Database, now: () => Date): RequestHandler {
     const token = readSessionToken(req);
     const employee = token && findSessionEmployee(db, token, now());
     if (!token || !employee) {
-      throw new ApiError(401, "UNAUTHENTICATED", "Login required");
+      throw unauthenticated();
     }
     res.locals.employee = employee;
     res.locals.sessionToken = token;
     next();
   };
+}
+
+export function unauthenticated(): ApiError {
+  return new ApiError(401, "UNAUTHENTICATED", "Login required");
 }

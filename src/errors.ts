@@ -13,11 +13,19 @@ export class ApiError extends Error {
 }
 
 export const notFoundHandler: RequestHandler = () => {
-  throw new ApiError(404, "NOT_FOUND", "Route not found");
+  throw routeNotFound();
 };
 
+function routeNotFound(): ApiError {
+  return new ApiError(404, "NOT_FOUND", "Route not found");
+}
+
 // Express recognizes an error handler by its four parameters.
-export const errorHandler: ErrorRequestHandler = (error, _req, res, next) => {
+export const errorHandler: ErrorRequestHandler = (cause, _req, res, next) => {
+  // Express throws a URIError with a status if a path parameter is not valid
+  // URL encoding.
+  const error =
+    cause instanceof URIError && "status" in cause ? routeNotFound() : cause;
   if (error instanceof ApiError && !res.headersSent) {
     res
       .status(error.status)
