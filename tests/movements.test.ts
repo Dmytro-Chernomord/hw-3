@@ -94,6 +94,18 @@ function recordIssue(
     .send(body);
 }
 
+function recordCorrection(
+  productId: number | string,
+  body: string | object,
+  cookie = adminCookie,
+) {
+  return request(app)
+    .post(`/products/${productId}/corrections`)
+    .set("Cookie", cookie)
+    .type("json")
+    .send(body);
+}
+
 /** Adds a product with one receipt of the quantity and returns its id. */
 async function addStockedProduct(
   quantity: number,
@@ -481,6 +493,202 @@ it("requires a session to record an issue", async () => {
 
   expect(response.status).toBe(401);
   expect(response.body.error.code).toBe("UNAUTHENTICATED");
+  expect((await getProduct(id)).stock).toBe(10);
+});
+
+it("records a correction that lowers the stock and keeps the earlier movements", async () => {
+  const admin = await request(app).get("/auth/me").set("Cookie", adminCookie);
+  const id = await addStockedProduct(12);
+  await recordIssue(id, { quantity: 2 });
+  const earlier = (await getHistory(id)).body.movements;
+  now = new Date("2026-12-26T11:00:00.000Z");
+
+  const response = await recordCorrection(id, {
+    quantity: -2.5,
+    note: " Receipt entered twice ",
+  });
+
+  const movement = {
+    id: expect.any(Number),
+    type: "correction",
+    quantity: -2.5,
+    note: "Receipt entered twice",
+    recordedBy: { id: admin.body.employee.id, username: "olena" },
+    recordedAt: "2026-12-26T11:00:00.000Z",
+  };
+  expect(response.status).toBe(201);
+  expect(response.body).toEqual({ movement, stock: 7.5 });
+  expect((await getProduct(id)).stock).toBe(7.5);
+  expect(await listProducts()).toMatchObject([{ id, stock: 7.5 }]);
+  expect((await getHistory(id)).body.movements).toEqual([movement, ...earlier]);
+});
+
+it.each([
+  ["a missing note", "kg", { quantity: -1 }],
+  ["null as the note", "kg", { quantity: -1, note: null }],
+  ["a note that is not a string", "kg", { quantity: -1, note: 17 }],
+  ["an empty note", "kg", { quantity: -1, note: "" }],
+  ["a blank note", "kg", { quantity: -1, note: " \n " }],
+  ["a long note", "kg", { quantity: -1, note: "a".repeat(501) }],
+  ["a missing quantity", "kg", { note: "Recount" }],
+  ["a quantity in a string", "kg", { quantity: "1", note: "Recount" }],
+  ["a quantity of 0", "kg", { quantity: 0, note: "Recount" }],
+  ["a low quantity", "kg", { quantity: -1_000_000.001, note: "Recount" }],
+  ["a large quantity", "kg", { quantity: 1_000_000.001, note: "Recount" }],
+  ["an infinite quantity", "kg", '{"quantity":-1e999,"note":"Recount"}'],
+  ["a fractional quantity in pcs", "pcs", { quantity: -1.5, note: "Recount" }],
+  [
+    "a too precise quantity in kg",
+    "kg",
+    { quantity: -1.0005, note: "Recount" },
+  ],
+  ["a too precise quantity in l", "l", { quantity: -0.0001, note: "Recount" }],
+  ["a too precise quantity in m", "m", { quantity: 1.0005, note: "Recount" }],
+  ["malformed JSON", "kg", '{"quantity":'],
+  ["no body", "kg", ""],
+])("returns 400 for a correction with %s", async (_case, unit, body) => {
+  const id = await addStockedProduct(10, { unit });
+
+  const response = await recordCorrection(id, body);
+
+  expect(response.status).toBe(400);
+  expect(response.body).toEqual({
+    error: { code: "VALIDATION_ERROR", message: expect.any(String) },
+  });
+  expect((await getHistory(id)).body.movements).toHaveLength(1);
+  expect((await getProduct(id)).stock).toBe(10);
+});
+
+it.each([
+  ["kg", 0.001],
+  ["kg", 1_000_000],
+  ["pcs", 3],
+])(
+  "records a correction in %s of %d for a product without movements",
+  async (unit, quantity) => {
+    const id = await addProduct({ unit });
+
+    const response = await recordCorrection(id, { quantity, note: "Recount" });
+
+    expect(response.status).toBe(201);
+    expect(response.body).toMatchObject({
+      movement: { type: "correction", quantity },
+      stock: quantity,
+    });
+    expect((await getProduct(id)).stock).toBe(quantity);
+  },
+);
+
+it("adds a positive correction to the stock", async () => {
+  const id = await addStockedProduct(0.1);
+
+  const response = await recordCorrection(id, {
+    quantity: 0.2,
+    note: "Recount",
+  });
+
+  expect(response.status).toBe(201);
+  expect(response.body.stock).toBe(0.3);
+  expect((await getProduct(id)).stock).toBe(0.3);
+});
+
+it.each([
+  ["kg", 1_000_000, [1_000_000]],
+  ["pcs", 3, [3]],
+  // 0.1 + 0.2 is more than 0.3 in floating point.
+  ["kg", 0.3, [0.1, 0.2]],
+])(
+  "records a correction in %s of minus the whole stock of %d after receipts of %j",
+  async (unit, stock, receipts) => {
+    const id = await addProduct({ unit });
+    for (const quantity of receipts) await recordReceipt(id, { quantity });
+
+    const response = await recordCorrection(id, {
+      quantity: -stock,
+      note: "Recount",
+    });
+
+    expect(response.status).toBe(201);
+    expect(response.body.stock).toBe(0);
+    expect((await getProduct(id)).stock).toBe(0);
+  },
+);
+
+it.each([
+  ["kg", 10, -10.001],
+  ["pcs", 10, -11],
+])(
+  "rejects a correction in %s that would make the stock negative",
+  async (unit, stock, quantity) => {
+    const id = await addStockedProduct(stock, { unit });
+    const before = await getHistory(id);
+
+    const response = await recordCorrection(id, { quantity, note: "Recount" });
+
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({
+      error: { code: "INSUFFICIENT_STOCK", message: expect.any(String) },
+    });
+    expect((await getProduct(id)).stock).toBe(stock);
+    expect((await getHistory(id)).body).toEqual(before.body);
+  },
+);
+
+it("records a correction with the longest note after trimming", async () => {
+  const note = "a".repeat(500);
+
+  const response = await recordCorrection(await addProduct(), {
+    quantity: 1,
+    note: ` ${note} `,
+  });
+
+  expect(response.status).toBe(201);
+  expect(response.body.movement.note).toBe(note);
+});
+
+it("returns 404 for a correction of an unknown product", async () => {
+  expect(await addStockedProduct(10)).toBe(1);
+
+  for (const id of ["999999", "9".repeat(30), "abc", "1.0", "0", "-1"]) {
+    const response = await recordCorrection(id, {
+      quantity: 1,
+      note: "Recount",
+    });
+
+    expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe("NOT_FOUND");
+  }
+  expect((await getProduct(1)).stock).toBe(10);
+});
+
+it("requires a session to record a correction", async () => {
+  const id = await addStockedProduct(10);
+
+  const response = await recordCorrection(
+    id,
+    { quantity: 1, note: "Recount" },
+    "",
+  );
+
+  expect(response.status).toBe(401);
+  expect(response.body.error.code).toBe("UNAUTHENTICATED");
+  expect((await getHistory(id)).body.movements).toHaveLength(1);
+  expect((await getProduct(id)).stock).toBe(10);
+});
+
+it("does not let a storekeeper record a correction", async () => {
+  const storekeeper = await addStorekeeper();
+  const id = await addStockedProduct(10);
+
+  const response = await recordCorrection(
+    id,
+    { quantity: -1, note: "Recount" },
+    storekeeper.cookie,
+  );
+
+  expect(response.status).toBe(403);
+  expect(response.body.error.code).toBe("FORBIDDEN");
+  expect((await getHistory(id)).body.movements).toHaveLength(1);
   expect((await getProduct(id)).stock).toBe(10);
 });
 

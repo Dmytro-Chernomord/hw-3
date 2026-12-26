@@ -13,8 +13,13 @@ import {
   stringField,
   validationError,
 } from "../request-body.ts";
-import { noteProblem, toMovementResponse } from "./movement.ts";
 import {
+  type MovementType,
+  noteProblem,
+  toMovementResponse,
+} from "./movement.ts";
+import {
+  correctionQuantityProblem,
   fromThousandths,
   nameProblem,
   normalizeSku,
@@ -85,8 +90,14 @@ export function productRoutes(db: Database, now: () => Date): Router {
 
   router.post("/products/:id/receipts", jsonBody, recordMovement("receipt"));
   router.post("/products/:id/issues", jsonBody, recordMovement("issue"));
+  router.post(
+    "/products/:id/corrections",
+    requireAdmin,
+    jsonBody,
+    recordMovement("correction"),
+  );
 
-  function recordMovement(type: "receipt" | "issue"): RequestHandler<Params> {
+  function recordMovement(type: MovementType): RequestHandler<Params> {
     return (req, res) => {
       const id = productId(req.params.id);
       const { employee } = res.locals;
@@ -94,9 +105,20 @@ export function productRoutes(db: Database, now: () => Date): Router {
       const result = db.transaction((tx) => {
         const product = findProduct(tx, id);
         const quantity = numberField(req.body, "quantity");
-        const note = nullableStringField(req.body, "note")?.trim() || null;
-        checkField("quantity", quantityProblem(quantity, product.unit));
-        if (note !== null) checkField("note", noteProblem(note));
+        const noteField =
+          type === "correction" ? stringField : nullableStringField;
+        const note = noteField(req.body, "note")?.trim() || null;
+        checkField(
+          "quantity",
+          type === "correction"
+            ? correctionQuantityProblem(quantity, product.unit)
+            : quantityProblem(quantity, product.unit),
+        );
+        if (note !== null) {
+          checkField("note", noteProblem(note));
+        } else if (type === "correction") {
+          throw validationError("note must not be empty");
+        }
 
         const change = toThousandths(type === "issue" ? -quantity : quantity);
         const stock = product.stock + change;
@@ -104,7 +126,7 @@ export function productRoutes(db: Database, now: () => Date): Router {
           throw new ApiError(
             409,
             "INSUFFICIENT_STOCK",
-            "Quantity is larger than the stock",
+            "Stock cannot become negative",
           );
         }
         const movement = tx

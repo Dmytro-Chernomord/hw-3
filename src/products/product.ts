@@ -33,6 +33,21 @@ export function quantityProblem(
   if (!(quantity > 0 && quantity <= maxQuantity)) {
     return `must be greater than 0 and at most ${maxQuantity}`;
   }
+  return precisionProblem(quantity, unit);
+}
+
+/** Returns the rule that the signed quantity of a correction breaks, if any. */
+export function correctionQuantityProblem(
+  quantity: number,
+  unit: Unit,
+): string | undefined {
+  if (quantity === 0 || Math.abs(quantity) > maxQuantity) {
+    return `must be between -${maxQuantity} and ${maxQuantity}, and not 0`;
+  }
+  return precisionProblem(quantity, unit);
+}
+
+function precisionProblem(quantity: number, unit: Unit): string | undefined {
   if (unit === "pcs") {
     return Number.isInteger(quantity)
       ? undefined

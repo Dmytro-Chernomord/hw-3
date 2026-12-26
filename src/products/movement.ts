@@ -3,6 +3,7 @@ import type { Employee } from "../employees/employee.ts";
 import { fromThousandths } from "./product.ts";
 
 type Movement = typeof movements.$inferSelect;
+export type MovementType = Movement["type"];
 
 /** Returns the rule that the trimmed note breaks, if any. */
 export function noteProblem(note: string): string | undefined {
